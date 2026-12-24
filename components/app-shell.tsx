@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import Link from "next/link";
-import { currentUser } from "@/lib/auth";
+import { currentUserForPage } from "@/lib/auth";
 import { noticeSummary, type NoticeSummary } from "@/lib/notifications";
 import { canAny, LIBRARY_VIEW, type Perm } from "@/lib/permissions";
 import { tvToken } from "@/lib/tv-board";
@@ -63,7 +63,7 @@ const strip = (n: NavEntry): NavigationItem => ({ key: n.key, href: n.href, labe
 
 /** Shared RTL shell. Creation/edit pages pass their document's parent section. */
 export async function AppShell({ active, children, bare = false }: { active?: ActiveSection; children: ReactNode; bare?: boolean }) {
-  const me = await currentUser();
+  const me = await currentUserForPage();
   const EMPTY: NoticeSummary = { total: 0, pendingTasks: 0, unread: [], groups: [] };
   const summary = me ? await noticeSummary(me, todayRiyadh()).catch(() => EMPTY) : EMPTY;
   const canAdmin = canAny(me, ["users.manage"]);

@@ -325,6 +325,8 @@ docker compose ps                      # حالة الحاويات
 | الملف | الوظيفة |
 |---|---|
 | `install.sh` | التثبيت لأول مرة |
+| `create-tenant.sh` | إنشاء منشأة ومديرها الأول (يستدعيه `install.sh`) |
+| `tenant-status.sh` | إيقاف منشأة أو إعادة تفعيلها: `./tenant-status.sh <الرمز> suspend "السبب"` / `activate`. يسري في الطلب التالي، والبيانات باقية |
 | `update.sh` | التحديث (نسخة احتياطية، ترحيلات، بناء) |
 | `migrate-from-supabase.sh` | نقل البيانات من Supabase بأمان |
 | `backup.sh` | نسخة احتياطية (يدوي أو مجدول) |

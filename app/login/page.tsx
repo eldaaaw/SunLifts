@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import { redirect } from "next/navigation";
-import { currentUser } from "@/lib/auth";
+import { currentUserForPage } from "@/lib/auth";
 import { LoginForm } from "@/components/login-form";
 import { companyBrand } from "@/lib/company";
 import { cookies } from "next/headers";
@@ -16,7 +16,7 @@ const safeNext = (v: string | undefined) => (v && v.startsWith("/") && !v.starts
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; c?: string }> }) {
   const sp = await searchParams;
   const next = safeNext(sp.next);
-  if (await currentUser()) redirect(next);
+  if (await currentUserForPage()) redirect(next);
   const brand = await companyBrand();
   // رمز المنشأة: من الرابط (/login?c=الرمز) أو المتذكَّر على الجهاز. حقله يُخفى حين في التثبيت منشأة واحدة (الدخول بدونه)
   const companyCode = normalizeCompanyCode(sp.c) ?? normalizeCompanyCode((await cookies()).get(COMPANY_COOKIE)?.value) ?? "";

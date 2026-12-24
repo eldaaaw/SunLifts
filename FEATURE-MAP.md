@@ -31,8 +31,9 @@ Conventions used below:
 | 4A.2 | Tenant context in `lib/db.ts` (`withTenant`, request tenant from the session, throws when unbound); sessions carry `tenant_id`; `tv_links`; SECURITY DEFINER lookups for pre-tenant entry points; share links and PDF bound to a tenant | 002 |
 | 4A.3 | Runtime role `elevator_app` (no superuser/BYPASSRLS, owns nothing), FORCE RLS, strict `insert_tenant_id()`; `lib/db.ts` refuses a privileged role (also `/api/health`) | 003 |
 | 4A.4 | Login = company code + username or Saudi mobile + password; per-company account buckets; `users.phone` normalized + unique per company; `scripts/create-tenant.ts` replaces the `BASIC_AUTH_*` bootstrap | 004 |
+| 4B.1 | Suspension takes effect on the next request: `session_tenant`/`tenant_status` (SECURITY DEFINER), `TenantSuspendedError` → 403 in APIs and `/suspended` in pages, share links 404, TV code refused + live stream closed on heartbeat, public logos active-only; `scripts/tenant-status.ts` / `deploy/local/tenant-status.sh` | 005 |
 
-Test suites (13): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy.
+Test suites (14): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle.
 
 ---
 

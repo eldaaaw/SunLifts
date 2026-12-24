@@ -3,7 +3,7 @@ import { filtersFromParams } from "@/lib/list-filters";
 import { money } from "@/lib/totals";
 import { slashDate } from "@/lib/dates";
 import { listAgents } from "@/lib/agents";
-import { currentUser } from "@/lib/auth";
+import { currentUserForPage } from "@/lib/auth";
 import { can, canAny, LIBRARY_VIEW, type Perm } from "@/lib/permissions";
 import { CalendarDays, FileCheck2, FileClock, FileText, Library, Plus, StickyNote, UserRound, Wallet } from "lucide-react";
 import Link from "next/link";
@@ -28,7 +28,7 @@ const one = (v: string | string[] | undefined) => (typeof v === "string" ? v : u
  */
 export async function DocList({ type, searchParams }: { type: "contract" | "quote"; searchParams: SP }) {
   const isContract = type === "contract";
-  const me = await currentUser();
+  const me = await currentUserForPage();
   const canEdit = can(me, (isContract ? "contracts.edit" : "quotes.edit") as Perm);
   const canCreate = can(me, (isContract ? "contracts.create" : "quotes.create") as Perm);
   const canExport = can(me, (isContract ? "contracts.export" : "quotes.export") as Perm);

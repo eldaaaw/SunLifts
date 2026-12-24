@@ -5,7 +5,7 @@ import { HttpError } from "@/lib/errors";
 import { isInternal } from "@/lib/session-cookie";
 import { readBrandAsset } from "@/lib/brand-assets";
 import { optionalTenantId, withTenant } from "@/lib/db";
-import { soleTenantId, tenantBySlug } from "@/lib/tenants";
+import { activeTenantBySlug, soleTenantId } from "@/lib/tenants";
 import { isBrandSlot, SLOT } from "@/lib/brand-slots";
 
 export const runtime = "nodejs";
@@ -19,9 +19,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ slot: st
     if (!isBrandSlot(slot)) throw new HttpError(404, "غير موجود");
     if (!SLOT[slot].public && !(await isInternal(req.headers.get("x-internal-key"))) && !(await currentUser()))
       throw new HttpError(401, "انتهت الجلسة. سجّل الدخول من جديد.");
-    // المستأجر: الطلب (جلسة أو مولّد PDF)، وللخانات العامة فقط رمز المنشأة في الرابط (t=) أو المنشأة الوحيدة في التثبيت
+    // المستأجر: الطلب (جلسة أو مولّد PDF؛ الموقوفة 403)، وللخانات العامة فقط رمز منشأة نشطة في الرابط (t=) أو المنشأة الوحيدة النشطة
     const tenantId = (await optionalTenantId())
-      ?? (SLOT[slot].public ? ((await tenantBySlug(new URL(req.url).searchParams.get("t") ?? ""))?.id ?? (await soleTenantId())) : null);
+      ?? (SLOT[slot].public ? ((await activeTenantBySlug(new URL(req.url).searchParams.get("t"))) ?? (await soleTenantId())) : null);
     if (!tenantId) throw new HttpError(404, "لا يوجد ملف لهذه الخانة");
     const f = await withTenant(tenantId, () => readBrandAsset(slot));
     if (!f) throw new HttpError(404, "لا يوجد ملف لهذه الخانة");

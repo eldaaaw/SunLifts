@@ -2,7 +2,8 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createHash, randomBytes } from "crypto";
-import { db, requireTenantId, unbound } from "./db";
+import { activeTenantOrThrow, db, requireTenantId, TenantSuspendedError, unbound, withTenant } from "./db";
+import { resolveRequestTenant } from "./request-tenant";
 import { HttpError } from "./errors";
 import { COOKIE_NAME, SESSION_COOKIE_MAX_AGE, signSid, verifySigned } from "./session-cookie";
 import { can, type Perm, type SessionUser } from "./permissions";
@@ -33,20 +34,33 @@ export async function destroySession(cookieValue: string | undefined) {
 }
 export async function destroyUserSessions(userId: string) { await unbound.query(`delete from sessions where user_id = $1 and tenant_id = $2`, [userId, await requireTenantId()]); }
 
-/** المستخدم الحالي من الكوكي (مرة واحدة لكل طلب). null = غير مسجَّل أو انتهت الجلسة أو الحساب موقوف */
-export const currentUser = cache(async (): Promise<SessionUser | null> => {
-  const sid = await verifySigned((await cookies()).get(COOKIE_NAME)?.value);
+/**
+ * مستخدم الكوكي (بلا Next، يُختبر وحده). null = غير مسجَّل أو انتهت الجلسة أو الحساب موقوف.
+ * منشأة الجلسة موقوفة => TenantSuspendedError (403 في المسارات، /suspended في الصفحات): تُفحص في كل طلب، بلا تخزين.
+ */
+export async function userFromCookie(cookieValue: string | undefined | null): Promise<SessionUser | null> {
+  const sid = await verifySigned(cookieValue);
   if (!sid) return null;
-  const { rows } = await db.query(
-    `select u.id, u.username, u.display_name, u.role_id, r.name as role_name, r.is_admin, r.permissions, s.last_seen_at
-       from sessions s join users u on u.id = s.user_id join roles r on r.id = u.role_id
-      where s.token_hash = $1 and s.expires_at > now() and u.active`, [sha(sid)]);
-  const r = rows[0];
-  if (!r) return null;
-  if (Date.now() - new Date(r.last_seen_at).getTime() > 300_000)        // تمديد الجلسة عند النشاط، مرة كل 5 دقائق كحد أقصى (ومنه «متصل الآن» في فريق العمل)
-    await db.query(`update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where token_hash = $1`, [sha(sid), String(SESSION_DAYS)]);
-  return { id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, permissions: r.permissions ?? [] };
-});
+  const t = await resolveRequestTenant({ cookie: cookieValue });
+  if (!t) return null;                                                     // الجلسة انتهت أو حُذفت
+  return withTenant(activeTenantOrThrow(t), async () => {
+    const { rows } = await db.query(
+      `select u.id, u.username, u.display_name, u.role_id, r.name as role_name, r.is_admin, r.permissions, s.last_seen_at
+         from sessions s join users u on u.id = s.user_id join roles r on r.id = u.role_id
+        where s.token_hash = $1 and s.expires_at > now() and u.active`, [sha(sid)]);
+    const r = rows[0];
+    if (!r) return null;
+    if (Date.now() - new Date(r.last_seen_at).getTime() > 300_000)        // تمديد الجلسة عند النشاط، مرة كل 5 دقائق كحد أقصى (ومنه «متصل الآن» في فريق العمل)
+      await unbound.query(`update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where token_hash = $1`, [sha(sid), String(SESSION_DAYS)]);
+    return { id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, permissions: r.permissions ?? [] };
+  });
+}
+/** المستخدم الحالي من كوكي الطلب (مرة واحدة لكل طلب) */
+export const currentUser = cache(async (): Promise<SessionUser | null> => userFromCookie((await cookies()).get(COOKIE_NAME)?.value));
+/** للصفحات التي تقرأ المستخدم بلا pageGuard (/ و/login): منشأة موقوفة => /suspended بدل خطأ */
+export async function currentUserForPage(): Promise<SessionUser | null> {
+  try { return await currentUser(); } catch (e) { if (e instanceof TenantSuspendedError) redirect("/suspended"); throw e; }
+}
 
 /** للمسارات (API): يرمي 401/403 فيحوّلهما handleError إلى استجابة JSON */
 export async function requireUser(): Promise<SessionUser> {
@@ -60,9 +74,9 @@ export async function requirePerm(...perms: Perm[]): Promise<SessionUser> {
   return u;
 }
 
-/** للصفحات: بلا جلسة => /login، وبلا صلاحية => /no-access */
+/** للصفحات: بلا جلسة => /login، ومنشأة موقوفة => /suspended، وبلا صلاحية => /no-access */
 export async function pageGuard(...perms: Perm[]): Promise<SessionUser> {
-  const u = await currentUser();
+  const u = await currentUserForPage();
   if (!u) redirect("/login");
   if (perms.length && !perms.some((p) => can(u, p))) redirect("/no-access");
   return u;

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db, withTenant } from "@/lib/db";
 import { renderPdf } from "@/lib/pdf";
-import { verifyShare } from "@/lib/share";
+import { activeShareLink } from "@/lib/tenants";
 import { clientIp } from "@/lib/client-ip";
 import { SlidingWindowLimiter } from "@/lib/rate-limit";
 import { contentDisposition, documentFileName } from "@/lib/file-name";
@@ -17,7 +17,7 @@ const gone = (status: number) => new NextResponse(status === 429 ? "طلبات �
 
 export async function GET(_req: Request, { params }: { params: Promise<{ token: string }> }) {
   if (limiter.hit((await clientIp()) ?? "unknown")) return gone(429);   // بلا server.mjs (التطوير فقط) حدّ واحد مشترك
-  const link = verifyShare((await params).token);
+  const link = await activeShareLink((await params).token);   // ومنشأته نشطة: الموقوفة تُرد 404 كالرابط غير الصالح
   if (!link) return gone(404);
   return withTenant(link.tenantId, () => serve(link.tenantId, link.docId));
 }

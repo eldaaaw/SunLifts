@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Pool, types, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
+import { HttpError } from "./errors";
 
 // نوع date يعود كنص "2026-09-10" كما هو. الافتراضي يحوّله إلى Date بمنتصف الليل المحلي،
 // فيظهر يوماً سابقاً على خادم بتوقيت الرياض عند toISOString().
@@ -65,20 +66,32 @@ export const pgErrorCode = (e: unknown): string | undefined => (e as { code?: st
 export class TenantUnboundError extends Error {
   constructor() { super("No tenant is bound for this database access (use withTenant or a signed-in request)"); }
 }
+/** منشأة الطلب موقوفة (أو غير نشطة): 403 في المسارات (handleError)، وتحويل إلى /suspended في الصفحات (pageGuard) */
+export const SUSPENDED_MESSAGE = "اشتراك المنشأة موقوف. تواصل مع الدعم لإعادة تفعيله.";
+export class TenantSuspendedError extends HttpError {
+  constructor() { super(403, SUSPENDED_MESSAGE); }
+}
+/** يقبل مستأجر الطلب النشط فقط: null => غير مربوط، وغير النشط => موقوف */
+export function activeTenantOrThrow(t: { id: string; status: string } | null): string {
+  if (!t) throw new TenantUnboundError();
+  if (t.status !== "active") throw new TenantSuspendedError();
+  return t.id;
+}
 
-/** ينفّذ fn ومستأجرها tenantId صريحاً (يغلب سياق الطلب) */
+/**
+ * ينفّذ fn ومستأجرها tenantId صريحاً (يغلب سياق الطلب). لا يفحص الحالة: للمهام والسكربتات (وأدوات المشغّل تعمل على
+ * المنشأة الموقوفة أيضاً). مداخل الطلبات العامة تفحص الحالة قبله (lib/share.ts، lib/tv-board.ts، lib/tenants.ts).
+ */
 export function withTenant<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   if (!UUID.test(tenantId)) throw new Error("withTenant: invalid tenant id");
   return als.run({ tenantId }, fn);
 }
-/** المستأجر الحالي: الصريح، وإلا من الطلب (الجلسة أو المفتاح الداخلي)، وإلا خطأ */
+/** المستأجر الحالي: الصريح، وإلا من الطلب (الجلسة أو المفتاح الداخلي) إن كان نشطاً، وإلا خطأ */
 export async function requireTenantId(): Promise<string> {
   const explicit = als.getStore()?.tenantId;
   if (explicit) return explicit;
-  const { requestTenantId } = await import("./request-tenant");
-  const t = await requestTenantId();
-  if (!t) throw new TenantUnboundError();
-  return t;
+  const { requestTenant } = await import("./request-tenant");
+  return activeTenantOrThrow(await requestTenant());
 }
 /** المستأجر الحالي إن وُجد (للعرض قبل الدخول)، بلا خطأ */
 export async function optionalTenantId(): Promise<string | null> {
