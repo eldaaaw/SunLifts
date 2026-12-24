@@ -1,0 +1,122 @@
+# تشغيل نظام إدارة المصاعد على سيرفر محلي: التطبيق + قاعدة PostgreSQL (كلاهما في حاويات).
+# الاستخدام: ./install.sh (أول مرة) ثم ./update.sh للتحديثات. لا تحتاج تشغيل docker compose يدوياً.
+name: elevator
+
+# عنوان حاوية cloudflared الثابت: التطبيق يقبل CF-Connecting-IP منه وحده (TRUSTED_PROXIES، انظر server.mjs).
+# خارج نطاق العناوين التلقائية للشبكة tunnel أدناه، فلا تأخذه حاوية أخرى. إن تعارضت 172.31.250.0/28 مع شبكة عندكم غيّر الثلاثة معاً.
+x-tunnel-proxy-ip: &tunnel_proxy_ip 172.31.250.2
+
+services:
+  db:
+    image: postgres:17            # الإصدار الرئيسي مثبّت (17)؛ التحديثات الصغيرة تلقائية عند السحب
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: elevator
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?شغّل ./install.sh أولاً لإنشاء ملف .env}
+      POSTGRES_DB: elevator
+      TZ: ${TZ:-Asia/Riyadh}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      # يُنفَّذ مرة واحدة فقط: عند أول تشغيل بمجلد بيانات فارغ (يتضمن كل الترحيلات)
+      - ../../db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    shm_size: 256mb
+    # لا منافذ منشورة: القاعدة لا تُرى إلا من حاوية التطبيق داخل الشبكة الداخلية
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U elevator -d elevator"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: elevator-app:local
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://elevator:${DB_PASSWORD}@db:5432/elevator
+      DATABASE_SSL: "false"          # الاتصال داخل الشبكة الداخلية للحاويات
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-admin}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?شغّل ./install.sh أولاً لإنشاء ملف .env}
+      # أسرار التوقيع (lib/secrets.ts): install.sh وupdate.sh يولّدان الناقص منها في .env. السرّ الناقص يُفشل /api/health
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      RENDER_SECRET: ${RENDER_SECRET:-}
+      LINK_SECRET: ${LINK_SECRET:-}
+      TZ: ${TZ:-Asia/Riyadh}
+      HOSTNAME: 0.0.0.0
+      # عنوان العميل (server.mjs): من المقبس مباشرة لأجهزة المكتب على المنفذ 3000، ومن CF-Connecting-IP فقط إن كان المقبس حاوية النفق
+      TRUSTED_PROXIES: *tunnel_proxy_ip
+      # عنوان الموقع لروابط المشاركة ورمز QR على ستيكرات المصاعد (فارغ = من عنوان الطلب)
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # طباعة ستيكرات المصاعد: CUPS في السيرفر عبر مقبسه المركّب أدناه، واسم الطابعة كما أُضيفت بـ lpadmin
+      CUPS_SERVER: /run/cups/cups.sock
+      STICKER_PRINTER: ${STICKER_PRINTER:-elev-sticker}
+      STICKER_PHONE: ${STICKER_PHONE:-}     # فارغ = هاتف المنشأة من «بيانات المنشأة»
+      # مخزن الملفات (lib/storage.ts): postgres = داخل القاعدة (ضمن النسخ الاحتياطي)، أو s3 = Cloudflare R2 / S3 / MinIO.
+      # إعداد S3 ناقص أو خاطئ يُفشل /api/health. النسخ بين المخزنين: npx tsx scripts/storage-copy.ts --from postgres --to s3
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-postgres}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_PREFIX: ${S3_PREFIX:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+    volumes:
+      # مجلد مقبس CUPS في السيرفر (يُنشأ فارغاً إن لم تكن CUPS مثبتة؛ لا يضر)
+      - /run/cups:/run/cups
+    ports:
+      # APP_BIND=127.0.0.1 يجعل التطبيق خاصاً بالجهاز نفسه (للاستخدام خلف النفق فقط)
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    networks:
+      default: {}                    # للوصول إلى القاعدة
+      tunnel: {}                     # لاستقبال النفق (العنوان «app» نفسه، كما في إعداد Cloudflare: app:3000)
+    shm_size: 1gb                    # Chromium (لتوليد PDF) يحتاج ذاكرة مشتركة أكبر من الافتراضي (64MB)
+    healthcheck:
+      # /api/health (بلا تسجيل دخول) يستعلم من القاعدة، فنجاحه يعني أن التطبيق والقاعدة سليمان معاً
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 60s
+      timeout: 25s
+      retries: 3
+      start_period: 90s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # اختياري: وصول آمن من خارج المكتب عبر Cloudflare Tunnel (لا تفتح منافذ الراوتر).
+  # يُفعَّل بـ:  docker compose --profile tunnel up -d   (بعد وضع CLOUDFLARE_TUNNEL_TOKEN في .env)
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # لا نستعمل :? هنا: Compose يفحص متغيرات كل الخدمات حتى المعطَّلة بـ profile، فكان سيفشل كل أمر والنفق غير مستعمل
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks:
+      tunnel:
+        ipv4_address: *tunnel_proxy_ip
+    depends_on:
+      - app
+
+networks:
+  # شبكة النفق: ثابتة النطاق كي يبقى عنوان cloudflared معروفاً. العناوين التلقائية (للتطبيق) من 172.31.250.8 إلى .15 فقط
+  tunnel:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/28
+          ip_range: 172.31.250.8/29
+          gateway: 172.31.250.1
+
+volumes:
+  dbdata:

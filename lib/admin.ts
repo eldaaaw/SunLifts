@@ -1,0 +1,132 @@
+import { pgErrorCode, pool, withTx, type Queryable } from "./db";
+import { JOB_TITLE_MAX, specialtyOfJob, type Specialty } from "./specialty";
+import { HttpError } from "./errors";
+import { checkPasswordStrength, destroyUserSessions, hashPassword } from "./auth";
+import { PERM_KEYS } from "./permissions";
+
+export type UserRow = { id: string; username: string; displayName: string; roleId: string; roleName: string; isAdmin: boolean; active: boolean; lastLoginAt: string | null; phone: string; specialty: Specialty | null; jobTitle: string };
+
+/** الجوال والمهنة: يُنظَّفان، والتخصص يُشتق من المهنة (لا يُرسَل) */
+function checkProfile(p: { phone?: string; jobTitle?: string }) {
+  // الأرقام الهندية تُحوَّل أولاً (\d لا يطابقها)، ثم يبقى الرقم و+ والمسافات والشرطات فقط
+  const phone = p.phone === undefined ? undefined : p.phone.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[^\d+\s-]/g, "").replace(/\s+/g, " ").trim();
+  if (phone !== undefined && phone.length > 30) throw new HttpError(400, "رقم الجوال طويل جداً");
+  const jobTitle = p.jobTitle === undefined ? undefined : p.jobTitle.replace(/\s+/g, " ").trim();
+  if (jobTitle !== undefined && jobTitle.length > JOB_TITLE_MAX) throw new HttpError(400, `المسمى الوظيفي طويل جداً (الحد ${JOB_TITLE_MAX} حرفاً)`);
+  return { phone, jobTitle, specialty: jobTitle === undefined ? undefined : specialtyOfJob(jobTitle) };
+}
+export type RoleRow = { id: string; name: string; permissions: string[]; isAdmin: boolean; users: number };
+export type AuditRow = { id: number; at: string; username: string | null; action: string; target: string | null; detail: string | null };
+
+const USERNAME = /^[A-Za-z0-9._@-]{3,50}$/;
+
+export async function listUsers(): Promise<UserRow[]> {
+  const { rows } = await pool.query(
+    `select u.id, u.username, u.display_name, u.role_id, r.name role_name, r.is_admin, u.active, u.last_login_at, u.phone, u.specialty, u.job_title
+       from users u join roles r on r.id = u.role_id order by u.created_at`);
+  return rows.map((r) => ({ id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, active: r.active,
+    lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null, phone: r.phone ?? "", specialty: r.specialty ?? null, jobTitle: r.job_title ?? "" }));
+}
+export async function listRoles(): Promise<RoleRow[]> {
+  const { rows } = await pool.query(
+    `select r.id, r.name, r.permissions, r.is_admin, count(u.id)::int users from roles r left join users u on u.role_id = r.id group by r.id order by r.is_admin desc, r.created_at`);
+  return rows.map((r) => ({ id: r.id, name: r.name, permissions: r.permissions ?? [], isAdmin: r.is_admin, users: r.users }));
+}
+export async function listAudit(limit = 100): Promise<AuditRow[]> {
+  const { rows } = await pool.query(`select id, at, username, action, target, detail from audit_log order by id desc limit $1`, [limit]);
+  return rows.map((r) => ({ id: Number(r.id), at: new Date(r.at).toISOString(), username: r.username, action: r.action, target: r.target, detail: r.detail }));
+}
+
+async function activeAdminsExcluding(q: Queryable, userId: string) {
+  return Number((await q.query(`select count(*) n from users u join roles r on r.id = u.role_id where r.is_admin and u.active and u.id <> $1`, [userId])).rows[0].n);
+}
+
+/** دور الموظف الجديد إن لم يُحدَّد: الدور غير الإداري الأقل صلاحيات (يغيّره المدير لاحقاً من «تعديل المستخدم») */
+async function lowestRole(): Promise<string> {
+  const r = (await pool.query(`select id from roles where not is_admin order by cardinality(permissions), name limit 1`)).rows[0];
+  if (!r) throw new HttpError(409, "لا يوجد دور غير إداري. أنشئ دوراً من صفحة الأدوار أولاً.");
+  return r.id;
+}
+
+export async function createUser(i: { username: string; displayName: string; password: string; roleId?: string; phone?: string; jobTitle?: string }) {
+  const username = i.username.trim(), displayName = i.displayName.trim();
+  const prof = checkProfile(i);
+  if (!USERNAME.test(username)) throw new HttpError(400, "اسم المستخدم: 3 إلى 50 حرفاً إنجليزياً أو أرقاماً أو . _ - @");
+  if (!displayName) throw new HttpError(400, "الاسم الظاهر مطلوب");
+  checkPasswordStrength(i.password);
+  try {
+    const r = await pool.query(`insert into users (username, display_name, password_hash, role_id, phone, specialty, job_title) values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+      [username, displayName.slice(0, 100), await hashPassword(i.password), i.roleId ?? (await lowestRole()), prof.phone ?? "", prof.specialty ?? null, prof.jobTitle ?? ""]);
+    return r.rows[0].id as string;
+  } catch (e) {
+    if (pgErrorCode(e) === "23505") throw new HttpError(409, "اسم المستخدم مستخدم مسبقاً");
+    if (pgErrorCode(e) === "23503") throw new HttpError(400, "الدور غير موجود");
+    throw e;
+  }
+}
+
+export async function updateUser(id: string, me: string, p: { displayName?: string; roleId?: string; active?: boolean; password?: string; phone?: string; jobTitle?: string }) {
+  const prof = checkProfile(p);
+  await withTx(async (c) => {
+    const u = (await c.query(`select u.id, u.active, r.is_admin from users u join roles r on r.id = u.role_id where u.id = $1 for update of u`, [id])).rows[0];
+    if (!u) throw new HttpError(404, "المستخدم غير موجود");
+    let willBeAdmin = u.is_admin;
+    if (p.roleId !== undefined) {
+      const r = (await c.query(`select is_admin from roles where id = $1`, [p.roleId])).rows[0];
+      if (!r) throw new HttpError(400, "الدور غير موجود");
+      willBeAdmin = r.is_admin;
+    }
+    const willBeActive = p.active ?? u.active;
+    if (u.is_admin && u.active && (!willBeAdmin || !willBeActive) && (await activeAdminsExcluding(c, id)) === 0)
+      throw new HttpError(409, "لا يمكن إزالة آخر مدير فعّال");
+    if (id === me && p.active === false) throw new HttpError(409, "لا يمكنك إيقاف حسابك");
+    if (p.displayName !== undefined) {
+      if (!p.displayName.trim()) throw new HttpError(400, "الاسم الظاهر مطلوب");
+      await c.query(`update users set display_name = $2 where id = $1`, [id, p.displayName.trim().slice(0, 100)]);
+    }
+    if (p.roleId !== undefined) await c.query(`update users set role_id = $2 where id = $1`, [id, p.roleId]);
+    if (p.active !== undefined) await c.query(`update users set active = $2 where id = $1`, [id, p.active]);
+    if (prof.phone !== undefined) await c.query(`update users set phone = $2 where id = $1`, [id, prof.phone]);
+    if (prof.jobTitle !== undefined) await c.query(`update users set job_title = $2, specialty = $3 where id = $1`, [id, prof.jobTitle, prof.specialty]);
+    if (p.password) { checkPasswordStrength(p.password); await c.query(`update users set password_hash = $2 where id = $1`, [id, await hashPassword(p.password)]); }
+  });
+  if (p.active === false || p.password || p.roleId !== undefined) await destroyUserSessions(id);   // يُجبَر على الدخول من جديد بصلاحياته الجديدة
+}
+
+export async function deleteUser(id: string, me: string) {
+  if (id === me) throw new HttpError(409, "لا يمكنك حذف حسابك");
+  await withTx(async (c) => {
+    const u = (await c.query(`select u.active, r.is_admin from users u join roles r on r.id = u.role_id where u.id = $1 for update of u`, [id])).rows[0];
+    if (!u) throw new HttpError(404, "المستخدم غير موجود");
+    if (u.is_admin && u.active && (await activeAdminsExcluding(c, id)) === 0) throw new HttpError(409, "لا يمكن حذف آخر مدير فعّال");
+    await c.query(`delete from users where id = $1`, [id]);
+  });
+}
+
+function cleanPerms(perms: string[]) {
+  const bad = perms.filter((p) => !PERM_KEYS.includes(p));
+  if (bad.length) throw new HttpError(400, "صلاحية غير معروفة");
+  return [...new Set(perms)];
+}
+export async function createRole(name: string, perms: string[]) {
+  if (!name.trim()) throw new HttpError(400, "اسم الدور مطلوب");
+  try {
+    return (await pool.query(`insert into roles (name, permissions) values ($1,$2) returning id`, [name.trim().slice(0, 50), cleanPerms(perms)])).rows[0].id as string;
+  } catch (e) { if (pgErrorCode(e) === "23505") throw new HttpError(409, "يوجد دور بهذا الاسم"); throw e; }
+}
+export async function updateRole(id: string, name: string, perms: string[]) {
+  const r = (await pool.query(`select is_admin from roles where id = $1`, [id])).rows[0];
+  if (!r) throw new HttpError(404, "الدور غير موجود");
+  if (r.is_admin) throw new HttpError(409, "دور المدير يملك كل الصلاحيات ولا يُعدَّل");
+  if (!name.trim()) throw new HttpError(400, "اسم الدور مطلوب");
+  try { await pool.query(`update roles set name = $2, permissions = $3 where id = $1`, [id, name.trim().slice(0, 50), cleanPerms(perms)]); }
+  catch (e) { if (pgErrorCode(e) === "23505") throw new HttpError(409, "يوجد دور بهذا الاسم"); throw e; }
+  // الجلسات تقرأ الصلاحيات من القاعدة في كل طلب، فيسري التعديل فوراً بلا إعادة دخول
+}
+export async function deleteRole(id: string) {
+  const r = (await pool.query(`select is_admin, (select count(*) from users where role_id = $1) n from roles where id = $1`, [id])).rows[0];
+  if (!r) throw new HttpError(404, "الدور غير موجود");
+  if (r.is_admin) throw new HttpError(409, "لا يُحذف دور المدير");
+  if (Number(r.n) > 0) throw new HttpError(409, `يستخدم هذا الدور ${r.n} مستخدم. انقلهم إلى دور آخر أولاً.`);
+  await pool.query(`delete from roles where id = $1`, [id]);
+}

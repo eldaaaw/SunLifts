@@ -1,0 +1,124 @@
+.visits-page .fc {
+  --fc-border-color: var(--border);
+  --fc-today-bg-color: var(--accent);
+  --fc-neutral-bg-color: var(--secondary);
+  --fc-page-bg-color: var(--card);
+  font-size: 13px;
+}
+.visits-page .fc .fc-scrollgrid {
+  border: 0;
+}
+.visits-page .fc .fc-scrollgrid-section > td {
+  border: 0;
+}
+.visits-page .fc .fc-col-header-cell {
+  border: 0;
+  padding: 12px 0;
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+.visits-page .fc .fc-daygrid-day {
+  border: 0;
+  box-shadow: inset 0 1px var(--border);
+}
+.visits-page .fc .fc-daygrid-day-frame {
+  min-height: 112px;
+}
+.visits-page .fc .fc-daygrid-day-number {
+  padding: 9px 11px;
+  color: var(--muted-foreground);
+}
+.visits-page .fc .fc-day-today .fc-daygrid-day-number {
+  color: var(--accent-foreground);
+  font-weight: 700;
+}
+.visits-page .fc .fc-toolbar {
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.visits-page .fc .fc-toolbar-title {
+  font-size: 20px;
+  font-weight: 600;
+}
+.visits-page .fc .fc-button-primary {
+  border: 0;
+  background: var(--secondary);
+  color: var(--foreground);
+  box-shadow: none;
+  padding: 7px 12px;
+  border-radius: 10px;
+}
+.visits-page .fc .fc-button-primary:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.visits-page .fc .fc-button-primary:disabled {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+.visits-page .fc .fc-button-primary:focus-visible,
+.visits-page .fc .fc-event:focus-visible {
+  outline: 2px solid var(--focus-accent);
+  outline-offset: 2px;
+}
+.visits-page .fc .fc-button-group {
+  gap: 4px;
+}
+.visits-page .fc .fc-event {
+  border: 0;
+  border-radius: 6px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  margin: 2px 4px;
+  overflow: hidden;
+}
+.visits-page .fc .fc-h-event .fc-event-main,
+.visits-page .fc .fc-daygrid-event .fc-event-main {
+  color: inherit;
+}
+.visits-page .fc .fc-daygrid-more-link {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 0;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.visits-page .fc .fc-daygrid-more-link:hover {
+  background: transparent;
+  color: var(--muted-foreground);
+  text-decoration: underline;
+}
+.visits-page .fc .fc-popover {
+  border: 0;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+@media (max-width: 640px) {
+  .visits-page .fc {
+    font-size: 11px;
+  }
+  .visits-page .fc .fc-toolbar-title {
+    font-size: 17px;
+  }
+  .visits-page .fc .fc-daygrid-day-frame {
+    min-height: 85px;
+  }
+  .visits-page .fc .fc-event {
+    padding: 0;
+    margin: 2px 1px;
+  }
+  .visits-page .fc .fc-daygrid-day-number {
+    padding: 8px 5px;
+  }
+}

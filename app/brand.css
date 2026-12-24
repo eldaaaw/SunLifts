@@ -1,0 +1,16 @@
+/* Compatibility aliases for existing UI. Semantic colors live in globals.css.
+   Printed letterheads retain their own fixed brand palette. */
+:root {
+  --brand: var(--primary);
+  --brand-hover: var(--primary-hover);
+  --brand-ink: var(--foreground);
+  --brand-indigo: var(--accent-foreground);
+  --brand-soft: var(--accent);
+  --brand-border: var(--border);
+  --brand-bg: var(--background);
+  --brand-muted: var(--muted-foreground);
+}
+:focus-visible { outline-color: var(--focus-accent); }
+@media (max-width: 767px) {
+  input, select, textarea { font-size: 16px !important; }
+}
