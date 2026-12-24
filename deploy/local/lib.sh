@@ -47,11 +47,33 @@ ensure_env_secret() {
   chmod 600 "$tmp"; mv "$tmp" .env
   log "أُضيف سرّ جديد إلى .env: $key"
 }
-ensure_signing_secrets() { local k; for k in "${SIGNING_SECRETS[@]}"; do ensure_env_secret "$k"; done; }
+ensure_signing_secrets() { local k; for k in "${SIGNING_SECRETS[@]}"; do ensure_env_secret "$k"; done; ensure_env_secret APP_DB_PASSWORD; }
 
 compose() { docker compose "$@"; }
 dbx()     { compose exec -T db "$@"; }                                   # أمر داخل حاوية القاعدة
 dbpsql()  { dbx psql -U elevator -v ON_ERROR_STOP=1 -qAt "$@"; }           # psql: بلا ترويسات، فاصل |
+
+# دور التشغيل elevator_app (ترحيل 003): التطبيق يتصل به، لا بالمشرف. كلمة مروره APP_DB_PASSWORD في .env (hex مولَّد).
+# ينتظر انتهاء schema.sql في أول تشغيل للقاعدة (الدور من آخر ما يُنشأ فيه)
+wait_schema_ready() {
+  local timeout="${1:-300}" waited=0
+  while [ "$waited" -lt "$timeout" ]; do
+    [ "$(dbpsql -d elevator -c "select 1 from pg_roles where rolname = 'elevator_app'" 2> /dev/null)" = "1" ] && return 0
+    sleep 3; waited=$((waited + 3))
+  done
+  return 1
+}
+# يفعّل دخول الدور بكلمة مروره (يُعاد بعد كل ترحيل؛ آمن لو تكرر). محاولات متكررة: القاعدة تُعاد تشغيلها بعد التهيئة الأولى
+set_app_role_password() {
+  local pw i; pw="$(env_get APP_DB_PASSWORD)"
+  [ -n "$pw" ] || die "APP_DB_PASSWORD غير موجود في .env (شغّل ./update.sh --no-pull لتوليده)"
+  case "$pw" in *[!0-9a-f]*) die "APP_DB_PASSWORD يجب أن يكون أرقاماً وحروفاً سداسية (يولّده install.sh)" ;; esac
+  for i in $(seq 1 40); do
+    dbpsql -d elevator -c "alter role elevator_app with login password '$pw'" > /dev/null 2>&1 && return 0
+    sleep 3
+  done
+  die "تعذّر ضبط كلمة مرور دور التطبيق elevator_app. اقرأ: docker compose logs --tail 80 db"
+}
 
 backup_dir() {
   local d; d="$(env_get BACKUP_DIR "$HERE/backups")"

@@ -29,8 +29,9 @@ export async function GET(req: Request) {
     for (const p of problems) console.error(`[health] ${p}`);
     return NextResponse.json({ ok: false }, { status: 503 });
   }
+  // يمر عبر الحاجز الأول في lib/db.ts: دور يتجاوز RLS (مشرف، BYPASSRLS، مالك جدول) يُفشل الفحص هنا
   try { await unbound.query("select 1"); }
-  catch { return NextResponse.json({ ok: false }, { status: 503 }); }
+  catch (e) { console.error(`[health] ${(e as Error).message}`); return NextResponse.json({ ok: false }, { status: 503 }); }
   if (new URL(req.url).searchParams.get("storage") === "1") {
     const ok = await storageReachable();
     return NextResponse.json({ ok, storage: ok ? "ok" : "unreachable" }, { status: ok ? 200 : 503 });

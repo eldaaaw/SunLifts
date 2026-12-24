@@ -29,10 +29,16 @@ insert into tenants (slug, name) values ('default', 'المنشأة') on conflic
 create or replace function current_tenant_id() returns uuid language sql stable as $$
   select nullif(current_setting('app.tenant_id', true), '')::uuid
 $$;
--- مستأجر الصفوف الجديدة. انتقالي: بلا سياق = المستأجر «default» (الخطوة 3 تجعله يرفض)
-create or replace function insert_tenant_id() returns uuid language sql stable as $$
-  select coalesce(current_tenant_id(), (select id from tenants where slug = 'default'))
-$$;
+-- مستأجر الصفوف الجديدة. انتقالي: بلا سياق = المستأجر «default». يُنشأ مرة واحدة فقط، فلا تعيد إعادةُ تشغيل هذا الترحيل
+-- النسخةَ المتسامحة فوق النسخة الصارمة التي يضعها 003
+do $$
+begin
+  if to_regprocedure('insert_tenant_id()') is null then
+    create function insert_tenant_id() returns uuid language sql stable as $f$
+      select coalesce(current_tenant_id(), (select id from tenants where slug = 'default'))
+    $f$;
+  end if;
+end $$;
 
 -- 2) عدّادات لكل مستأجر (بدل التسلسلات العامة)
 create table if not exists tenant_counters (

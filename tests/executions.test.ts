@@ -1,4 +1,4 @@
-import { before, beforeEach, after, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { before, beforeEach, after, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { Pool } from "pg";
 const url = process.env.EXECUTIONS_TEST_DATABASE_URL;
 if (!url || !/^elevator_executions_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set EXECUTIONS_TEST_DATABASE_URL to a dedicated elevator_executions_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 let ex: typeof import("../lib/executions");
 let db: typeof import("../lib/db");
 const setup = new Pool({ connectionString: url });
@@ -17,7 +17,7 @@ let clientId: string, userId: string;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   ex = await import("../lib/executions");
   db = await import("../lib/db");
@@ -26,7 +26,7 @@ before(async () => {
   userId = (await db.db.query("insert into users(username,display_name,password_hash,role_id) values('ex-test','مشرف اختبار','x',$1) returning id", [role])).rows[0].id;
   });
 });
-beforeEach(async () => { await db.db.query("truncate documents cascade"); });
+beforeEach(async () => { await setup.query("truncate documents cascade"); });   // cleanup is an admin action (elevator_app cannot truncate)
 after(async () => { await setup.end(); await db?.endPool(); });
 
 type Line = [section: string | null, description: string, unit?: string, quantity?: number];

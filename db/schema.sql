@@ -1915,9 +1915,14 @@ insert into tenants (slug, name) values ('default', 'المنشأة') on conflic
 create or replace function current_tenant_id() returns uuid language sql stable as $$
   select nullif(current_setting('app.tenant_id', true), '')::uuid
 $$;
-create or replace function insert_tenant_id() returns uuid language sql stable as $$
-  select coalesce(current_tenant_id(), (select id from tenants where slug = 'default'))
-$$;
+do $$
+begin
+  if to_regprocedure('insert_tenant_id()') is null then
+    create function insert_tenant_id() returns uuid language sql stable as $f$
+      select coalesce(current_tenant_id(), (select id from tenants where slug = 'default'))
+    $f$;
+  end if;
+end $$;
 
 create table if not exists tenant_counters (
   tenant_id uuid not null,
@@ -2230,3 +2235,47 @@ create or replace function tenant_by_tv_code(p_code text) returns uuid
   select l.tenant_id from tv_links l join tenants t on t.id = l.tenant_id where l.code = p_code and t.status = 'active'
 $$;
 revoke all on function tenant_by_slug(text), active_tenant_ids(), sole_tenant_id(), tenant_by_tv_code(text) from public;
+
+-- فرض العزل (نفس ترحيل 003_enforce_rls)
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'elevator_app') then
+    create role elevator_app nologin nosuperuser nobypassrls nocreatedb nocreaterole noinherit;
+  end if;
+end $$;
+alter role elevator_app nosuperuser nobypassrls nocreatedb nocreaterole;
+
+grant usage on schema public to elevator_app;
+grant select, insert, update, delete on all tables in schema public to elevator_app;
+grant usage, select on all sequences in schema public to elevator_app;
+grant execute on all functions in schema public to elevator_app;
+alter default privileges in schema public grant select, insert, update, delete on tables to elevator_app;
+alter default privileges in schema public grant usage, select on sequences to elevator_app;
+alter default privileges in schema public grant execute on functions to elevator_app;
+revoke insert, update, delete on tenants from elevator_app;
+revoke execute on function create_tenant(text, text) from elevator_app;
+revoke all on data_migrations from elevator_app;
+
+alter table sessions      disable row level security;
+alter table auth_throttle disable row level security;
+
+create or replace function insert_tenant_id() returns uuid language plpgsql stable as $$
+declare t uuid := current_tenant_id();
+begin
+  if t is null then
+    raise exception 'no tenant is bound for this insert (app.tenant_id)' using errcode = '42501';
+  end if;
+  return t;
+end $$;
+
+do $$
+declare t text;
+begin
+  for t in select c.relname from pg_class c
+            where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+              and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped)
+              and c.relname not in ('sessions', 'tv_links')
+            order by c.relname loop
+    execute format('alter table %I force row level security', t);
+  end loop;
+end $$;

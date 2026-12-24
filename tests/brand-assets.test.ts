@@ -1,4 +1,4 @@
-import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { after, before, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { isPhotoFile } from "../lib/upload-check";
 const url = process.env.BRAND_TEST_DATABASE_URL;
 if (!url || !/^elevator_brand_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set BRAND_TEST_DATABASE_URL to a dedicated elevator_brand_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 
 let db: typeof import("../lib/db");
 let storage: typeof import("../lib/storage");
@@ -28,7 +28,7 @@ let freshRow: Record<string, unknown>;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   freshRow = (await setup.query(`select logo_url, logo_header_url, letterhead_url, signature_url, stamp_url, tech_signature_url, icon_url from company_settings`)).rows[0];
   db = await import("../lib/db");

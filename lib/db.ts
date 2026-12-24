@@ -30,6 +30,30 @@ function rawPool(): Pool {
   return (g.__pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl, max: 10 }));
 }
 const als = (g.__tenantAls ??= new AsyncLocalStorage<{ tenantId: string }>());
+
+/**
+ * الحاجز الأول: لا يعمل التطبيق بدور يتجاوز RLS. عند أول استعمال يُفحص الدور المتصل في pg_roles: مشرف (SUPERUSER)
+ * أو BYPASSRLS أو مالك جدول في public => كل استعلام يُرفض (وفحص الصحة يفشل). الدور الصحيح: elevator_app (ترحيل 003).
+ * يُحفظ النجاح فقط؛ تعذّر الاتصال يُعاد فحصه في الاستعمال التالي.
+ */
+export class PrivilegedRoleError extends Error {}
+let roleOk: Promise<void> | null = null;
+async function assertRuntimeRole(p: Pool): Promise<void> {
+  const r = (await p.query(
+    `select r.rolname, r.rolsuper, r.rolbypassrls,
+            exists (select 1 from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relowner = r.oid) as owns
+       from pg_roles r where r.rolname = current_user`)).rows[0];
+  if (!r || r.rolsuper || r.rolbypassrls || r.owns)
+    throw new PrivilegedRoleError(`Refusing to run: database role "${r?.rolname ?? "?"}" can bypass row-level security `
+      + `(${[r?.rolsuper && "superuser", r?.rolbypassrls && "BYPASSRLS", r?.owns && "table owner"].filter(Boolean).join(", ")}). `
+      + "Connect as the runtime role elevator_app (DATABASE_URL).");
+}
+async function readyPool(): Promise<Pool> {
+  const p = rawPool();
+  roleOk ??= assertRuntimeRole(p).catch((e) => { roleOk = null; throw e; });
+  await roleOk;
+  return p;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** ما يُنفَّذ عليه الاستعلام: db نفسه أو اتصال داخل معاملة */
@@ -63,7 +87,7 @@ export async function optionalTenantId(): Promise<string | null> {
 
 async function bound<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
   const tenantId = await requireTenantId();
-  const client = await rawPool().connect();
+  const client = await (await readyPool()).connect();
   try {
     // المعرّف تحقق شكله (UUID) فيُضمَّن حرفياً: طلب واحد للبدء والضبط
     await client.query(`begin; select set_config('app.tenant_id', '${tenantId}', true)`);
@@ -84,10 +108,10 @@ export const db: Queryable = { query: (text, values) => bound((c) => c.query(tex
 export const withTx = <T>(fn: (c: PoolClient) => Promise<T>): Promise<T> => bound(fn);
 
 /** بلا مستأجر: الجداول العامة ودوال البحث قبل معرفة المستأجر فقط */
-export const unbound: Queryable = { query: (text, values) => rawPool().query(text, values as unknown[]) };
+export const unbound: Queryable = { query: async (text, values) => (await readyPool()).query(text, values as unknown[]) };
 /** معاملة بلا مستأجر (جداول عامة فقط، مثل auth_throttle) */
 export async function unboundTx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
-  const client = await rawPool().connect();
+  const client = await (await readyPool()).connect();
   try {
     await client.query("begin");
     const result = await fn(client);
@@ -105,5 +129,6 @@ export async function unboundTx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T
 export async function endPool(): Promise<void> {
   const p = g.__pool;
   g.__pool = undefined;
+  roleOk = null;
   if (p) await p.end();
 }

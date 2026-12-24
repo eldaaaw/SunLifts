@@ -175,3 +175,61 @@ test("create_tenant seeds exactly what a fresh install seeds (roles, options, un
   assert.deepEqual(created, fresh);
   await assert.rejects(q(`select create_tenant('Bad Slug!', 'x')`), /check constraint/);
 });
+
+/* ---------- step 3: enforcement ---------- */
+const APP = "elevator_app";
+async function asApp<T>(tenant: string | null, fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    await c.query(`set local role ${APP}`);
+    if (tenant) await c.query(`select set_config('app.tenant_id', $1, true)`, [tenant]);
+    const r = await fn(c);
+    await c.query("commit");
+    return r;
+  } catch (e) { await c.query("rollback"); throw e; } finally { c.release(); }
+}
+
+test("the runtime role elevator_app: no superuser, no BYPASSRLS, owns nothing; FORCE RLS on every tenant data table", async () => {
+  const r = (await q(`select rolsuper, rolbypassrls, rolcreaterole, rolcreatedb from pg_roles where rolname = $1`, [APP])).rows[0];
+  assert.deepEqual(r, { rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false });
+  assert.equal(Number((await q(`select count(*) n from pg_class where relowner = (select oid from pg_roles where rolname = $1)`, [APP])).rows[0].n), 0);
+  const notForced = (await q(`select c.relname from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+                                 and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'tenant_id')
+                                 and not c.relforcerowsecurity order by 1`)).rows.map((x) => x.relname);
+  assert.deepEqual(notForced, ["sessions", "tv_links"], "only the global sessions table and tv_links (read by the TV-code lookup as owner) are not forced");
+});
+
+test("strict inserts: without a bound tenant, inserting tenant data fails instead of landing in a default tenant", async () => {
+  await assert.rejects(asApp(null, (c) => c.query(`insert into clients (name) values ('بلا مستأجر')`)), /no tenant is bound/);
+  const ok = await asApp(A, async (c) => (await c.query(`insert into clients (name) values ('بمستأجر') returning tenant_id`)).rows[0].tenant_id);
+  assert.equal(ok, A);
+});
+
+test("runtime role limits: cannot write tenants or create tenants; may call the narrow lookups; PUBLIC may not", async () => {
+  await assert.rejects(asApp(A, (c) => c.query(`update tenants set name = 'x'`)), /permission denied/);
+  await assert.rejects(asApp(A, (c) => c.query(`insert into tenants (slug, name) values ('evil', 'x')`)), /permission denied/);
+  await assert.rejects(asApp(null, (c) => c.query(`select create_tenant('evil2', 'x')`)), /permission denied/);
+  assert.equal(await asApp(null, async (c) => (await c.query(`select id from tenant_by_slug('alpha')`)).rows[0].id), A, "login lookup works before a tenant is bound");
+  assert.equal(await asApp(null, async (c) => (await c.query(`select count(*)::int n from tenants`)).rows[0].n), 0, "the tenants table itself stays invisible");
+  const publicExec = (await q(`select p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef
+                                 and has_function_privilege('public', p.oid, 'execute') order by 1`)).rows.map((x) => x.proname);
+  assert.deepEqual(publicExec, [], "no SECURITY DEFINER function is executable by PUBLIC");
+  const searchPaths = (await q(`select p.proname, p.proconfig from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef order by 1`)).rows;
+  assert.ok(searchPaths.length >= 4 && searchPaths.every((x) => (x.proconfig ?? []).some((c: string) => c.startsWith("search_path=public, pg_temp"))), "fixed search_path");
+});
+
+test("Guardrail 1: lib/db.ts refuses a role that can bypass RLS, and works as elevator_app", async () => {
+  const lib = await import("../lib/db");
+  process.env.DATABASE_URL = url;                                   // this suite's admin (superuser) URL
+  await assert.rejects(lib.unbound.query("select 1"), (e: Error) => e instanceof lib.PrivilegedRoleError && /superuser/.test(e.message));
+  await assert.rejects(lib.withTenant(A, () => lib.db.query("select 1")), lib.PrivilegedRoleError);
+  await lib.endPool();
+  await q(`alter role ${APP} login password 'elevator_app_local'`);
+  const u = new URL(url!); u.username = APP; u.password = "elevator_app_local";
+  process.env.DATABASE_URL = u.toString();
+  assert.equal((await lib.unbound.query("select current_user as u")).rows[0].u, APP);
+  assert.equal(await lib.withTenant(A, async () => (await lib.db.query(`select slug from tenants`)).rows[0].slug), "alpha");
+  await assert.rejects(lib.db.query("select 1"), lib.TenantUnboundError, "no tenant bound outside a request: refused");
+  await lib.endPool();
+});

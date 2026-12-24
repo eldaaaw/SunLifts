@@ -1,4 +1,4 @@
-import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { after, before, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -10,7 +10,7 @@ import { bankGaps, ibanError, identityGaps, PRODUCT_NAME, brandName, quotedCompa
 const url = process.env.COMPANY_TEST_DATABASE_URL;
 if (!url || !/^elevator_company_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set COMPANY_TEST_DATABASE_URL to a dedicated elevator_company_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 
 let db: typeof import("../lib/db");
 let company: typeof import("../lib/company");
@@ -31,7 +31,7 @@ const FULL = {
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   // install.sh applies every migration after schema.sql on a fresh install: do the same, so migration seeds are checked too
   for (const f of readdirSync("db/migrations").filter((x) => x.endsWith(".sql")).sort())

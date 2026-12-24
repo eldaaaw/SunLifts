@@ -15,6 +15,7 @@ for k in "${SIGNING_SECRETS[@]}"; do
   [ -n "$(env_get "$k")" ] || flag "$k غير موجود في .env: التطبيق لا يعمل بدونه. شغّل ./update.sh --no-pull لتوليده"
 done
 echo "  SESSION_SECRET، RENDER_SECRET، LINK_SECRET (مستقلة)"
+[ -n "$(env_get APP_DB_PASSWORD)" ] || flag "APP_DB_PASSWORD غير موجود في .env: التطبيق لا يتصل بالقاعدة بدونه. شغّل ./update.sh --no-pull"
 
 echo; echo "== مخزن الملفات =="
 drv="$(env_get STORAGE_DRIVER postgres)"

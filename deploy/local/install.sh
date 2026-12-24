@@ -46,6 +46,12 @@ fi
 # أسرار التوقيع (SESSION_SECRET وRENDER_SECRET وLINK_SECRET): تُولَّد الناقصة فقط، في التثبيت الجديد وعند إعادة التشغيل على .env قديم
 ensure_signing_secrets
 
+# القاعدة أولاً: التطبيق يتصل بدور التشغيل elevator_app، والدور يُنشأ في schema.sql ويُفعَّل دخوله هنا قبل تشغيل التطبيق
+log "تشغيل القاعدة وتهيئتها"
+compose up -d db
+wait_schema_ready 420 || die "لم تكتمل تهيئة القاعدة. اقرأ: docker compose logs --tail 80 db"
+set_app_role_password
+
 log "بناء التطبيق وتشغيله (أول مرة 5 إلى 15 دقيقة، ويحتاج إنترنتاً لتنزيل الصور والخطوط)"
 compose up -d --build
 log "انتظار جاهزية النظام..."
@@ -55,6 +61,7 @@ wait_app_healthy 420 || die "لم يصبح التطبيق سليماً. اقرأ
 # والقاعدة لا تفتح الشبكة إلا بعد انتهاء تنفيذ schema.sql، أما pg_isready (فحص سلامة القاعدة) فقد ينجح أثناء التنفيذ.
 log "تطبيق ترحيلات القاعدة (آمنة لو أُعيدت)"
 apply_migrations elevator
+set_app_role_password
 
 log "نسخة احتياطية أولى للتحقق من أن النسخ يعمل"
 "$HERE/backup.sh"

@@ -1,4 +1,4 @@
-import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { after, before, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
@@ -7,7 +7,7 @@ import { Pool } from "pg";
 const url = process.env.CONTRACT_ELEVATORS_TEST_DATABASE_URL;
 if (!url || !/^elevator_elevators_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set CONTRACT_ELEVATORS_TEST_DATABASE_URL to a dedicated elevator_elevators_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 
 let db: typeof import("../lib/db");
 let assets: typeof import("../lib/assets");
@@ -27,7 +27,7 @@ let n = 0;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   // fresh installs start with a blank company row (migration 061); confirming documents needs a complete identity
   await setup.query(`update company_settings set company_name = 'منشأة اختبار', tax_legal_name = 'منشأة اختبار', vat_number = '300000000000003', cr_number = '1010000000' where id = 1`);

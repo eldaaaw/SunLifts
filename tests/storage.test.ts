@@ -1,4 +1,4 @@
-import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { after, before, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { encodeRfc3986, signV4 } from "../lib/sigv4";
 const url = process.env.STORAGE_TEST_DATABASE_URL;
 if (!url || !/^elevator_storage_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set STORAGE_TEST_DATABASE_URL to a dedicated elevator_storage_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 
 let db: typeof import("../lib/db");
 let st: typeof import("../lib/storage");
@@ -74,14 +74,14 @@ before(async () => {
 
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   db = await import("../lib/db");
   st = await import("../lib/storage");
   gc = await import("../lib/storage-gc");
   brand = await import("../lib/brand-assets");
   // one inspection with a photo stored through the real upload path (Postgres driver)
-  ids.inspection = (await setup.query(`insert into inspections (serial) values ('INS-T-0001') returning id`)).rows[0].id;
+  ids.inspection = (await db.db.query(`insert into inspections (serial) values ('INS-T-0001') returning id`)).rows[0].id;
   ids.photo = await (await import("../lib/inspections")).addPhoto(ids.inspection, "image/png", png);
   });
 });

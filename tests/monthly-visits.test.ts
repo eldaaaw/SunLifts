@@ -1,4 +1,4 @@
-import { before, beforeEach, after, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { before, beforeEach, after, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -20,7 +20,7 @@ if (
   throw new Error(
     "Set VISITS_TEST_DATABASE_URL to a dedicated elevator_visits_test_* database; its schema will be reset.",
   );
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 let visits: typeof import("../lib/visits");
 let documents: typeof import("../lib/documents");
 let quotes: typeof import("../lib/quote-tracking");
@@ -34,7 +34,7 @@ const today = new Intl.DateTimeFormat("en-CA", {
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   // fresh installs start with a blank company row (migration 061); confirming documents needs a complete identity
   await setup.query(`update company_settings set company_name = 'منشأة اختبار', tax_legal_name = 'منشأة اختبار', vat_number = '300000000000003', cr_number = '1010000000' where id = 1`);
@@ -62,7 +62,7 @@ before(async () => {
   });
 });
 beforeEach(async () => {
-  await db.db.query("truncate documents cascade");
+  await setup.query("truncate documents cascade");   // cleanup is an admin action
   await db.db.query(
     "update app_settings set value='\"2024-01-01\"' where key='monthly_visits_start'",
   );

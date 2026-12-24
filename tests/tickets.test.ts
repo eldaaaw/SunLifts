@@ -1,4 +1,4 @@
-import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { after, before, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,7 @@ import { defaultReceiverId } from "../lib/tickets";
 const url = process.env.TICKETS_TEST_DATABASE_URL;
 if (!url || !/^elevator_tickets_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set TICKETS_TEST_DATABASE_URL to a dedicated elevator_tickets_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 
 let db: typeof import("../lib/db");
 let tickets: typeof import("../lib/tickets-db");
@@ -27,7 +27,7 @@ const input = (receiverUserId: unknown, extra: Record<string, unknown> = {}) =>
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   db = await import("../lib/db");
   tickets = await import("../lib/tickets-db");

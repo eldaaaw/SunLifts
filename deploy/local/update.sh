@@ -23,6 +23,7 @@ compose build app
 log "٤) تطبيق ترحيلات القاعدة (آمنة لو أُعيدت)"
 compose up -d db > /dev/null
 apply_migrations elevator
+set_app_role_password            # دور التشغيل elevator_app (ترحيل 003): دخوله بكلمة مروره من .env
 
 log "٥) تشغيل النسخة الجديدة"
 compose up -d

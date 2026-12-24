@@ -1,4 +1,4 @@
-import { after, before, beforeEach, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
+import { after, before, beforeEach, test, inDefaultTenant, runtimeUrl, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
@@ -7,7 +7,7 @@ import { Pool } from "pg";
 const url = process.env.LOGIN_TEST_DATABASE_URL;
 if (!url || !/^elevator_auth_test_[a-z0-9_]+$/.test(new URL(url).pathname.slice(1)))
   throw new Error("Set LOGIN_TEST_DATABASE_URL to a dedicated elevator_auth_test_* database; its schema will be reset.");
-process.env.DATABASE_URL = url;
+process.env.DATABASE_URL = runtimeUrl(url);   // library code runs as elevator_app, like production
 
 let db: typeof import("../lib/db");
 let auth: typeof import("../lib/auth");
@@ -22,7 +22,7 @@ const MIN = 60_000;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await useDefaultTenant();
+  await useDefaultTenant(setup);
   await inDefaultTenant(async () => {
   db = await import("../lib/db");
   auth = await import("../lib/auth");
@@ -35,7 +35,7 @@ before(async () => {
     users[name] = (await db.db.query(`insert into users (username, display_name, password_hash, role_id) values ($1, $1, $2, $3) returning id`, [name, hash, role])).rows[0];
   });
 });
-beforeEach(async () => { await db.db.query("truncate auth_throttle, audit_log"); });
+beforeEach(async () => { await setup.query("truncate auth_throttle, audit_log"); });   // cleanup is an admin action
 after(async () => { await setup.end(); await db?.endPool(); });
 
 const at = (t0: number, ms: number) => new Date(t0 + ms);
