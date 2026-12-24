@@ -83,9 +83,10 @@ git ls-files deploy/local                  # يجب أن يظهر env.example و
 ```
 
 **ب) على السيرفر:** أنشئ رمز **قراءة فقط** (لا تستعمل رمز الرفع):
-GitHub ← Settings ← Developer settings ← Fine-grained tokens ← Generate: المستودع `elevator-docs` فقط، الصلاحية **Contents: Read-only**. ثم:
+GitHub ← Settings ← Developer settings ← Fine-grained tokens ← Generate: مستودعك الخاص وحده، الصلاحية **Contents: Read-only**. ثم
+(ضع اسم حسابك والمستودع مكان `<OWNER>/<REPO>`؛ المجلد يبقى `elevator-docs` لتطابق بقية الأوامر هنا):
 ```bash
-git clone https://github.com/xbarzoomxx/elevator-docs.git
+git clone https://github.com/<OWNER>/<REPO>.git elevator-docs
 ```
 الصق الرمز مكان كلمة المرور. لا تلصقه في أي مكان آخر ولا تصوّره.
 
