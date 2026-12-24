@@ -20,7 +20,8 @@
     "test:tickets": "node --import tsx --test tests/tickets.test.ts",
     "test:company": "node --import tsx --test tests/company-identity.test.ts",
     "test:brand": "node --import tsx --test tests/brand-assets.test.ts",
-    "test:storage": "node --import tsx --test tests/storage.test.ts"
+    "test:storage": "node --import tsx --test tests/storage.test.ts",
+    "test:tenancy": "node --import tsx --test tests/tenancy.test.ts"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.21",

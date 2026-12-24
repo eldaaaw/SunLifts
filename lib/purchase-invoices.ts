@@ -97,7 +97,7 @@ export function checkPurchaseInput(v: Record<string, unknown>): PurchaseInput {
 async function resolveSupplier(c: Queryable, name: string, vat: string, userId: string): Promise<{ id: string; created: boolean }> {
   const { rows } = await c.query(
     `insert into suppliers (name, vat_number, created_by) values ($1, $2, $3)
-     on conflict (vat_number) do update set name = excluded.name, updated_at = case when suppliers.name is distinct from excluded.name then now() else suppliers.updated_at end
+     on conflict (tenant_id, vat_number) do update set name = excluded.name, updated_at = case when suppliers.name is distinct from excluded.name then now() else suppliers.updated_at end
      returning id, (xmax = 0) created`, [name, vat, userId]);
   return { id: rows[0].id, created: rows[0].created };
 }

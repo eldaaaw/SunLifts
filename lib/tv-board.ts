@@ -30,14 +30,14 @@ export async function tvToken(create = false): Promise<string | null> {
   // where: طلبان متزامنان يحصلان على الرمز نفسه (الثاني لا يبدّل رمزاً قصيراً كتبه الأول)
   const r = await pool.query(
     `insert into app_settings (key, value) values ($1, to_jsonb($2::text))
-     on conflict (key) do update set value = excluded.value, updated_at = now() where app_settings.value #>> '{}' !~ $3
+     on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now() where app_settings.value #>> '{}' !~ $3
      returning value #>> '{}' as t`, [KEY, newCode(), CODE.source]);
   return r.rows[0]?.t ?? tvToken();
 }
 
 export async function rotateTvToken(): Promise<string> {
   return (await pool.query(
-    `insert into app_settings (key, value) values ($1, to_jsonb($2::text)) on conflict (key) do update set value = excluded.value, updated_at = now() returning value #>> '{}' as t`,
+    `insert into app_settings (key, value) values ($1, to_jsonb($2::text)) on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now() returning value #>> '{}' as t`,
     [KEY, newCode()])).rows[0].t;
 }
 

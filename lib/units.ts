@@ -23,7 +23,7 @@ function clean(raw: string) {
 /** إضافة وحدة (إن وُجدت تُعاد كما هي بلا تكرار) */
 export async function addUnit(raw: string): Promise<Unit> {
   const name = clean(raw);
-  const r = await pool.query(`insert into units (name) values ($1) on conflict (name) do update set name = excluded.name returning id, name`, [name]);
+  const r = await pool.query(`insert into units (name) values ($1) on conflict (tenant_id, name) do update set name = excluded.name returning id, name`, [name]);
   return { id: r.rows[0].id, name: r.rows[0].name };
 }
 /** إعادة تسمية: تُحدَّث بنود المكتبة بالاسم الجديد؛ العروض والعقود المحفوظة لا تتغير (نصها محفوظ فيها). */

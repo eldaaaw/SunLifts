@@ -46,7 +46,7 @@ export async function setMonthLock(month: string, locked: boolean, by: string): 
     const pending = Number((await pool.query(
       `select count(*) n from payroll_entries p where p.status = 'pending' and ${MONTH_SQL} = $1`, [month])).rows[0].n);
     if (pending) throw new HttpError(409, `في هذا الشهر إضافي بانتظار الاعتماد (${pending}). اعتمده أو ارفضه قبل الإقفال.`);
-    await pool.query(`insert into payroll_months (period, locked_by) values ($1::date, $2) on conflict (period) do nothing`, [`${month}-01`, by]);
+    await pool.query(`insert into payroll_months (period, locked_by) values ($1::date, $2) on conflict (tenant_id, period) do nothing`, [`${month}-01`, by]);
   } else {
     await pool.query(`delete from payroll_months where period = $1::date`, [`${month}-01`]);
   }
@@ -65,7 +65,7 @@ export async function savePayrollSettings(v: Record<string, unknown>): Promise<P
   if (!Number.isFinite(rate) || rate < 100 || rate > 500) throw new HttpError(400, "نسبة الإضافي بين 100% و500%");
   const s: PayrollSettings = { cdShiftAllowance: round2(allowance), overtimeRate: round2(rate) };
   await pool.query(`insert into app_settings (key, value, updated_at) values ('payroll', $1::jsonb, now())
-                    on conflict (key) do update set value = excluded.value, updated_at = now()`, [JSON.stringify(s)]);
+                    on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now()`, [JSON.stringify(s)]);
   return s;
 }
 

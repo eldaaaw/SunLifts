@@ -40,7 +40,7 @@ export async function uploadBrandAsset(slot: BrandSlot, data: Buffer): Promise<S
     await withTx(async (c) => {
       await c.query(
         `insert into brand_assets (slot, storage_key, sha256, mime, size) values ($1, $2, $3, $4, $5)
-         on conflict (slot) do update set storage_key = excluded.storage_key, sha256 = excluded.sha256, mime = excluded.mime, size = excluded.size, created_at = now()`,
+         on conflict (tenant_id, slot) do update set storage_key = excluded.storage_key, sha256 = excluded.sha256, mime = excluded.mime, size = excluded.size, created_at = now()`,
         [slot, f.key, f.sha256, info.mime, f.size]);
       await c.query(`update company_settings set ${SLOT[slot].column} = $1 where id = 1`, [url]);
       await claimStored(c, f.key);

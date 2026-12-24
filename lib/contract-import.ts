@@ -156,7 +156,7 @@ export async function commitImport(text: string, canCreateAgents: boolean, by: s
     for (const d of docs) if (d.seq !== null) maxSeq.set(d.year, Math.max(maxSeq.get(d.year) ?? 0, d.seq));
     if (maxSeq.size) await c.query(
       `insert into serial_counters (doc_type, year, last_value) select 'contract', y, v from unnest($1::int[], $2::int[]) as x(y, v)
-       on conflict (doc_type, year) do update set last_value = greatest(serial_counters.last_value, excluded.last_value)`,
+       on conflict (tenant_id, doc_type, year) do update set last_value = greatest(serial_counters.last_value, excluded.last_value)`,
       [[...maxSeq.keys()], [...maxSeq.values()]],
     );
     return { ...strip(p), elevatorReview };

@@ -18,6 +18,6 @@ export async function addOption(kind: string, raw: string): Promise<{ kind: Opti
   const value = normalizeOption(raw ?? "");
   if (!value) throw new HttpError(400, "القيمة مطلوبة");
   if (value.length > OPTION_MAX_LEN) throw new HttpError(400, `القيمة طويلة جداً (الحد ${OPTION_MAX_LEN} حرفاً)`);
-  await pool.query(`insert into field_options (kind, value) values ($1,$2) on conflict (kind, value) do nothing`, [kind, value]);
+  await pool.query(`insert into field_options (kind, value) values ($1,$2) on conflict (tenant_id, kind, value) do nothing`, [kind, value]);
   return { kind: kind as OptionKind, value };
 }

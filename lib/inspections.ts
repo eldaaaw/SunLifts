@@ -20,7 +20,7 @@ async function nextSerial(c: Queryable) {
   const year = currentYearRiyadh();
   const { rows } = await c.query(
     `insert into inspection_counters (year, last) values ($1, 1)
-       on conflict (year) do update set last = inspection_counters.last + 1 returning last`, [year]);
+       on conflict (tenant_id, year) do update set last = inspection_counters.last + 1 returning last`, [year]);
   return `${PREFIX}-${year}-${String(rows[0].last).padStart(4, "0")}`;
 }
 
@@ -284,7 +284,7 @@ export async function saveCheckItems(items: { id?: string; label: string }[]): P
   // العدّاد الدائم: أكبر معرّف استُعمل يوماً
   const hi = Math.max(next - 1, ...out.map((i) => Number(i.id)));
   await pool.query(
-    `insert into app_settings (key, value, updated_at) values ($1, $2::jsonb, now()) on conflict (key) do update set value = excluded.value, updated_at = now()`,
+    `insert into app_settings (key, value, updated_at) values ($1, $2::jsonb, now()) on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now()`,
     [TEMPLATE_KEY, JSON.stringify({ items: out, maxId: hi })]);
   return out;
 }
