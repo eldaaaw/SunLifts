@@ -86,30 +86,3 @@ test("a renamed receiver shows the new name; a deleted one falls back to the sna
   assert.deepEqual([orphan.receiver, orphan.receiverUserId], ["خالد", null]);
 });
 
-test("backfill (060) links only exact single matches (spelling-normalised); nicknames and duplicate names stay text", async () => {
-  const mustafa = await user("mustafa", "مصطفى", viewerRole);
-  await user("basel1", "باسل", viewerRole);
-  await user("basel2", "باسل", plainRole);
-  const old = async (receiver: string) => (await q(
-    `insert into tickets (client, location, description, priority, receiver, history) values ('قديم', 'م', 'و', 'normal', $1, '{}') returning id`, [receiver])).rows[0].id as string;
-  const a = await old("مصطفي");      // ى/ي spelling difference → links
-  const b = await old("  مصطفى ");   // extra spaces → links
-  const c = await old("الباشا");      // nickname, no such user → text
-  const d = await old("باسل");        // two users with that name → ambiguous, text
-  const e = await old("");            // empty → stays empty
-  await q(`delete from data_migrations where name = '060_ticket_receivers'`);
-  await q(readFileSync("db/migrations/060_ticket_receivers.sql", "utf8"));
-  const linked = async (id: string) => (await q(`select receiver_user_id from tickets where id = $1`, [id])).rows[0].receiver_user_id;
-  assert.equal(await linked(a), mustafa);
-  assert.equal(await linked(b), mustafa);
-  assert.equal(await linked(c), null);
-  assert.equal(await linked(d), null);
-  assert.equal(await linked(e), null);
-  const all = await tickets.listTickets();
-  assert.equal(all.find((x) => x.id === c)?.receiver, "الباشا");
-  assert.equal(all.find((x) => x.id === a)?.receiver, "مصطفى", "linked tickets show the user's name");
-  // idempotent: re-applying with the marker present changes nothing
-  await q(`update tickets set receiver_user_id = null where id = $1`, [a]);
-  await q(readFileSync("db/migrations/060_ticket_receivers.sql", "utf8"));
-  assert.equal(await linked(a), null);
-});

@@ -338,7 +338,9 @@ alter table field_options enable row level security;
 
 insert into field_options (kind, value) values
   ('door_type', 'أوبن سنتر'), ('door_type', 'تلسكوبيك'), ('door_type', 'بانوراما'), ('door_type', 'طعام'),
-  ('door_size', '80 سم'), ('door_size', '100 سم'), ('door_size', '120 سم'), ('door_size', '150 سم'), ('door_size', '200 سم')
+  ('door_size', '80 سم'), ('door_size', '100 سم'), ('door_size', '120 سم'), ('door_size', '150 سم'), ('door_size', '200 سم'),
+  ('elevator_type', 'ركاب'), ('elevator_type', 'أوتوماتيك'), ('elevator_type', 'نصف أوتوماتيك'), ('elevator_type', 'بانوراما'),
+  ('elevator_type', 'مطبخ'), ('elevator_type', 'بضائع')
 on conflict (kind, value) do nothing;
 
 -- =====================================================================
@@ -408,17 +410,17 @@ alter table sessions enable row level security;
 alter table audit_log enable row level security;
 alter table deleted_archive enable row level security;
 
--- أدوار جاهزة (يعدّلها المدير لاحقاً)
+-- أدوار جاهزة بصلاحياتها النهائية (يعدّلها المدير لاحقاً)
 insert into roles (name, permissions, is_admin)
 select 'مدير', '{}', true where not exists (select 1 from roles where is_admin);
 insert into roles (name, permissions)
-select 'محاسب', array['dashboard.view','contracts.view','quotes.view','payments.manage','agents.view','agents.manage','reports.view','costs.view','purchases.view','purchases.create','purchases.edit','purchases.delete','purchases.export','payroll.view','payroll.create','payroll.edit','payroll.delete','payroll.export','payroll.approve']
+select 'محاسب', '{agents.manage,agents.view,contracts.export,contracts.view,costs.view,dashboard.view,inspections.export,inspections.view,payments.delete,payments.edit,payments.manage,payroll.approve,payroll.create,payroll.delete,payroll.edit,payroll.export,payroll.self,payroll.view,purchases.create,purchases.delete,purchases.edit,purchases.export,purchases.view,quotes.export,quotes.view,reports.view,team.view,visits.view}'::text[]
  where not exists (select 1 from roles where name = 'محاسب');
 insert into roles (name, permissions)
-select 'مبيعات', array['dashboard.view','contracts.view','contracts.edit','quotes.view','quotes.edit','quotes.track','clients.manage','catalog.manage']
+select 'مبيعات', '{catalog.add,catalog.manage,catalog.view,clients.manage,contracts.approve,contracts.create,contracts.edit,contracts.export,contracts.view,dashboard.view,inspections.edit,inspections.export,inspections.view,payroll.self,quotes.approve,quotes.create,quotes.edit,quotes.export,quotes.track,quotes.view,team.view,visits.manage,visits.view}'::text[]
  where not exists (select 1 from roles where name = 'مبيعات');
 insert into roles (name, permissions)
-select 'مشاهد', array['dashboard.view','contracts.view','quotes.view']
+select 'مشاهد', '{contracts.export,contracts.view,dashboard.view,inspections.export,inspections.view,payroll.self,quotes.export,quotes.view,team.view,visits.view}'::text[]
  where not exists (select 1 from roles where name = 'مشاهد');
 
 -- الحذف النهائي لعقد معتمد: يسمح به الـ Trigger فقط داخل معاملة تضبط app.purge = on (انظر lib/contract-admin.ts)
@@ -1090,69 +1092,8 @@ begin
   raise exception 'Document % is locked', old.serial_number;
 end $$;
 
--- 035: صلاحيتا الوصول للمكتبة والإضافة إليها (مرة واحدة)
+-- سجل خطوات البيانات لمرة واحدة (العلامة باسم الترحيل): للترحيلات القادمة التي تحتاج تعديل بيانات مرة واحدة
 create table if not exists data_migrations (name text primary key, applied_at timestamptz not null default now());
-
-do $$
-begin
-  insert into data_migrations (name) values ('035_quote_library_permissions') on conflict do nothing;
-  if found then
-    update roles set permissions = array(select distinct unnest(permissions || array['catalog.view']))
-     where not is_admin and permissions && array['catalog.manage', 'quotes.edit'];
-    update roles set permissions = array(select distinct unnest(permissions || array['catalog.add']))
-     where not is_admin and 'catalog.manage' = any(permissions);
-  end if;
-end $$;
-
--- 036: تسجيل مباني ومصاعد العقود المعتمدة سابقاً وربطها (مرة واحدة)
-create table if not exists data_migrations (name text primary key, applied_at timestamptz not null default now());
-
-do $$
-declare
-  r record; v_name text; v_count int; v_type text; v_floors int; v_building uuid; v_have int; v_ids uuid[]; i int;
-begin
-  insert into data_migrations (name) values ('036_backfill_contract_elevators') on conflict do nothing;
-  if not found then return; end if;
-
-  for r in
-    select * from (
-      select distinct on (d.root_id) d.root_id, d.client_id, d.project_location, d.meta,
-             (select min(x.confirmed_at) from documents x where x.root_id = d.root_id) as first_confirmed
-        from documents d
-       where d.doc_type = 'contract' and d.status = 'confirmed'
-         and not exists (select 1 from contract_elevators_link l where l.contract_root_id = d.root_id)
-       order by d.root_id, d.revision desc
-    ) s order by s.first_confirmed nulls last, s.root_id
-  loop
-    v_name := left(btrim(regexp_replace(coalesce(r.project_location, ''), '\s+', ' ', 'g')), 200);
-    v_count := case when coalesce(r.meta->>'elevatorsCount', '') ~ '^\d{1,4}$' then least(1000, (r.meta->>'elevatorsCount')::int) else 0 end;
-    continue when v_name = '' or v_count = 0;
-
-    select b.id into v_building from buildings b
-     where b.client_id = r.client_id and lower(regexp_replace(btrim(b.name), '\s+', ' ', 'g')) = lower(v_name)
-     order by b.created_at limit 1;
-    if v_building is null then
-      insert into buildings (client_id, name) values (r.client_id, v_name) returning id into v_building;
-    end if;
-
-    select coalesce(array_agg(e.id order by e.created_at, e.name_or_number), '{}') into v_ids from elevators e where e.building_id = v_building;
-    v_have := coalesce(array_length(v_ids, 1), 0);
-    continue when v_have > v_count;
-
-    v_type := left(btrim(coalesce(r.meta->>'elevatorType', '')), 100);
-    -- الأدوار: الرقم في بداية النص («8» أو «8 أدوار») كما في parseInt
-    v_floors := nullif(substring(coalesce(r.meta->'attachments'->>'floors', '') from '^\s*(\d{1,3})'), '')::int;
-    if v_floors is not null and v_floors not between 1 and 300 then v_floors := null; end if;
-    for i in v_have + 1 .. v_count loop
-      insert into elevators (building_id, name_or_number, type, floors) values (v_building, 'مصعد ' || i, v_type, v_floors);
-    end loop;
-
-    insert into contract_elevators_link (contract_root_id, elevator_id)
-    select r.root_id, e.id from elevators e where e.building_id = v_building
-    on conflict do nothing;
-    v_building := null;
-  end loop;
-end $$;
 
 -- 037: ملاحظات المصعد
 alter table elevators add column if not exists notes text not null default '';
@@ -1587,8 +1528,6 @@ create index if not exists auth_throttle_last_failure_idx on auth_throttle (last
 alter table auth_throttle enable row level security;
 
 -- السجل المالي مصدراً وحيداً لحالة السداد (الترحيل 058)
-create table if not exists data_migrations (name text primary key, applied_at timestamptz not null default now());
-
 alter table invoices add column if not exists net_amount numeric(14,2);
 alter table invoices add column if not exists vat_rate   numeric(5,2);
 alter table invoices add column if not exists vat_amount numeric(14,2);
@@ -1685,31 +1624,6 @@ select root_id, doc_id, client_id, serial_number, quote_status, value_net, vat_r
        case when received + opening_paid >= billable then 'paid' when received + opening_paid > 0 then 'partial' else 'unpaid' end as payment
   from x;
 
-do $$ begin
-  if exists (select 1 from data_migrations where name = '058_payment_ledger') then return; end if;
-
-  -- (أ) المطالبات القديمة: عرض السعر شامل الضريبة دائماً. مطالبة العقد: ≈ قيمته + الضريبة = شاملة؛ لا تتجاوز قيمته بلا ضريبة
-  --     ومجموع مطالبات العقد كلها لا يتجاوزها = بلا ضريبة (vat 0)؛ وغير ذلك = شاملة بنسبة العقد (الافتراضي)
-  with inv as (
-    select i.id, i.amount, i.quote_root_id, i.contract_root_id, c.subtotal, c.vat_rate,
-           (select sum(i2.amount) from invoices i2 where i2.contract_root_id = i.contract_root_id and i2.quote_root_id is null) as contract_claimed
-      from invoices i
-      left join lateral (select d.subtotal, d.vat_rate from documents d where d.root_id = i.contract_root_id
-                          order by (d.status = 'confirmed') desc, d.revision desc limit 1) c on i.contract_root_id is not null
-     where i.net_amount is null
-  )
-  update invoices i set vat_rate = case
-      when inv.quote_root_id is null and inv.contract_root_id is not null and inv.vat_rate > 0
-           and abs(inv.amount - round(inv.subtotal * (1 + inv.vat_rate / 100), 2)) <= 0.05 then inv.vat_rate
-      when inv.quote_root_id is null and inv.contract_root_id is not null and inv.vat_rate > 0
-           and inv.amount <= inv.subtotal + 0.005 and inv.contract_claimed <= inv.subtotal + 0.005 then 0
-      else invoice_default_vat_rate(inv.quote_root_id, inv.contract_root_id) end
-    from inv where inv.id = i.id;
-
-
-  insert into data_migrations (name) values ('058_payment_ledger');
-end $$;
-
 update invoices set vat_rate = null where net_amount is null;
 alter table invoices alter column net_amount set not null;
 alter table invoices alter column vat_rate   set not null;
@@ -1725,8 +1639,6 @@ update roles set permissions = array(select distinct p from unnest(permissions |
  where is_admin and not ('payments.opening' = any(permissions));
 
 -- مصاعد العقد المرتبطة مصدراً تشغيلياً واحداً (الترحيل 059)
-create table if not exists data_migrations (name text primary key, applied_at timestamptz not null default now());
-
 alter table elevators add column if not exists needs_details boolean not null default false;
 alter table elevators add column if not exists plate_serial  text not null default '';
 do $$ begin
@@ -1832,138 +1744,9 @@ begin
   return added;
 end $$;
 
-do $$
-declare
-  r record; v_ids uuid[]; v_buildings uuid[]; v_name text; v_label text; v_building uuid; v_existing uuid[];
-  v_type text; v_floors int; v_total int; v_new uuid; i int;
-begin
-  if exists (select 1 from data_migrations where name = '059_contract_elevators') then return; end if;
-
-  -- المصاعد المُنشأة تلقائياً سابقاً («مصعد N» بلا لوحة) تحتاج إكمال بياناتها
-  update elevators set needs_details = true where name_or_number ~ '^مصعد \d+$' and plate_serial = '';
-
-  for r in
-    select c.* from (
-      select distinct on (d.root_id) d.root_id, d.client_id, d.serial_number, d.project_location, d.internal_name, d.meta,
-             case when coalesce(d.meta->>'elevatorsCount', '') ~ '^\d{1,4}$' then least(1000, (d.meta->>'elevatorsCount')::int) else 0 end as typed
-        from documents d where d.doc_type = 'contract' and d.status = 'confirmed'
-       order by d.root_id, d.revision desc
-    ) c left join contract_tracking t on t.root_id = c.root_id
-    where coalesce(t.state, 'active') <> 'cancelled' and c.typed > 0
-    order by c.root_id
-  loop
-    select coalesce(array_agg(e.id order by nullif(regexp_replace(e.serial_number, '\D', '', 'g'), '')::numeric nulls last, e.created_at, e.id), '{}')
-      into v_ids from contract_elevators_link l join elevators e on e.id = l.elevator_id where l.contract_root_id = r.root_id;
-    continue when cardinality(v_ids) = r.typed;
-    if cardinality(v_ids) > r.typed then
-      insert into elevator_reconciliation (contract_root_id, kind, typed, linked, detail)
-      values (r.root_id, 'more_linked', r.typed, cardinality(v_ids), 'المرتبط أكثر من عدد المصاعد في العقد: اختر المشمولة بالعدد الصحيح')
-      on conflict (contract_root_id, kind) where resolved_at is null do nothing;
-      continue;
-    end if;
-    v_type := left(btrim(coalesce(r.meta->>'elevatorType', '')), 100);
-    v_floors := nullif(substring(coalesce(r.meta->'attachments'->>'floors', '') from '^\s*(\d{1,3})'), '')::int;
-    if v_floors is not null and v_floors not between 1 and 300 then v_floors := null; end if;
-
-    if cardinality(v_ids) > 0 then
-      -- أقل من العدد: يُكمَّل في مبنى المصاعد المرتبطة إن كانت في مبنى واحد
-      select array_agg(distinct e.building_id) into v_buildings from elevators e where e.id = any(v_ids);
-      if cardinality(v_buildings) > 1 then
-        insert into elevator_reconciliation (contract_root_id, kind, typed, linked, detail)
-        values (r.root_id, 'multi_building', r.typed, cardinality(v_ids), 'المرتبط أقل من العدد وفي أكثر من مبنى: لا يُعرف أين يُضاف الناقص')
-        on conflict (contract_root_id, kind) where resolved_at is null do nothing;
-        continue;
-      end if;
-      v_building := v_buildings[1];
-      v_existing := v_ids;
-      -- في المبنى مصاعد مسجلة غير مرتبطة: لا بديل ولا تخمين
-      if exists (select 1 from elevators e where e.building_id = v_building and not (e.id = any(v_ids))) then
-        insert into elevator_reconciliation (contract_root_id, kind, typed, linked, detail)
-        values (r.root_id, 'building_has_more', r.typed, cardinality(v_ids), 'في مبنى العقد مصاعد مسجلة غير مرتبطة به: اختر المشمولة بالعدد الصحيح')
-        on conflict (contract_root_id, kind) where resolved_at is null do nothing;
-        continue;
-      end if;
-    else
-      -- بلا ربط: مبنى العقد باسمه وموقعه، وبلا موقع: «موقع العقد <الرقم>»
-      v_name := left(btrim(regexp_replace(coalesce(r.project_location, ''), '\s+', ' ', 'g')), 200);
-      v_label := left(btrim(regexp_replace(coalesce(r.internal_name, ''), '\s+', ' ', 'g')), 200);
-      if v_name = '' then v_name := left('موقع العقد ' || coalesce(r.serial_number, left(r.root_id::text, 8)), 200); v_label := ''; end if;
-      v_building := null;
-      select b.id into v_building from buildings b
-       where b.client_id = r.client_id and lower(regexp_replace(btrim(b.name), '\s+', ' ', 'g')) = lower(v_name)
-         and (case when v_label <> '' then lower(regexp_replace(btrim(b.label), '\s+', ' ', 'g')) = lower(v_label) else true end)
-       order by (btrim(b.label) = '') desc, b.created_at limit 1;
-      if v_building is null then
-        insert into buildings (client_id, name, label) values (r.client_id, v_name, v_label) returning id into v_building;
-      end if;
-      select coalesce(array_agg(e.id order by e.created_at, e.name_or_number), '{}') into v_existing from elevators e where e.building_id = v_building;
-      if cardinality(v_existing) > r.typed then
-        insert into elevator_reconciliation (contract_root_id, kind, typed, linked, detail)
-        values (r.root_id, 'building_has_more', r.typed, 0, 'في مبنى العقد مصاعد أكثر من عدده: اختر المشمولة منها')
-        on conflict (contract_root_id, kind) where resolved_at is null do nothing;
-        continue;
-      end if;
-    end if;
-    select count(*) into v_total from elevators where building_id = v_building;
-    for i in cardinality(v_existing) + 1 .. r.typed loop
-      v_total := v_total + 1;
-      insert into elevators (building_id, name_or_number, type, floors, needs_details) values (v_building, 'مصعد ' || v_total, v_type, v_floors, true)
-        returning id into v_new;
-      v_existing := v_existing || v_new;
-    end loop;
-    insert into contract_elevators_link (contract_root_id, elevator_id) select r.root_id, unnest(v_existing) on conflict do nothing;
-  end loop;
-
-  -- الزيارات القديمة: تُحوَّل إلى المعرّفات بالموضع فقط حين يطابق عدد خاناتها المصاعدَ المرتبطة والعقد غير قيد المراجعة
-  with l as (
-    select l.contract_root_id, array_agg(e.id order by nullif(regexp_replace(e.serial_number, '\D', '', 'g'), '')::numeric nulls last, e.created_at, e.id) as ids
-      from contract_elevators_link l join elevators e on e.id = l.elevator_id group by 1
-  )
-  update monthly_visits v set elevator_ids = l.ids,
-         checklist = case when jsonb_array_length(v.checklist) = 0 then v.checklist else
-           (select jsonb_agg(x.item || jsonb_build_object('elevatorId', l.ids[(x.item->>'number')::int]) order by x.ord)
-              from jsonb_array_elements(v.checklist) with ordinality as x(item, ord)) end
-    from l
-   where l.contract_root_id = v.contract_root_id and cardinality(v.elevator_ids) = 0 and cardinality(l.ids) = v.elevators_count
-     and not exists (select 1 from elevator_reconciliation q where q.contract_root_id = v.contract_root_id and q.resolved_at is null);
-  insert into elevator_reconciliation (contract_root_id, kind, typed, linked, detail)
-  select v.contract_root_id, 'visit_history_positional', min(v.elevators_count), max(coalesce(s.linked, 0)),
-         count(*) || ' زيارة سابقة بعدد خانات يخالف المصاعد المرتبطة: تبقى نتائجها بترتيب المصاعد (لا بمعرّفها)'
-    from monthly_visits v left join contract_elevator_status s on s.root_id = v.contract_root_id
-   where cardinality(v.elevator_ids) = 0 and jsonb_array_length(v.checklist) > 0
-   group by v.contract_root_id
-  on conflict (contract_root_id, kind) where resolved_at is null do nothing;
-
-  -- القوالب: إلى المصعد بالموضع للعقود المتطابقة
-  update visit_checklist_templates t set elevator_id = s.ids[t.elevator_no]
-    from (select l.contract_root_id, array_agg(e.id order by nullif(regexp_replace(e.serial_number, '\D', '', 'g'), '')::numeric nulls last, e.created_at, e.id) as ids
-            from contract_elevators_link l join elevators e on e.id = l.elevator_id group by 1) s
-    join contract_elevator_status st on st.root_id = s.contract_root_id and st.agreement = 'equal'
-   where s.contract_root_id = t.contract_root_id and t.elevator_id is null and t.elevator_no <= cardinality(s.ids);
-
-  insert into data_migrations (name) values ('059_contract_elevators');
-end $$;
-
 -- الإصدار 60: مستلم البلاغ من المستخدمين (نفس ترحيل 060)
 alter table tickets add column if not exists receiver_user_id uuid references users(id) on delete set null;
 create index if not exists tickets_receiver_user_idx on tickets (receiver_user_id) where receiver_user_id is not null;
-
-do $$
-begin
-  if exists (select 1 from data_migrations where name = '060_ticket_receivers') then return; end if;
-  with norm as (
-    select u.id,
-           lower(btrim(regexp_replace(replace(translate(regexp_replace(u.display_name, '[ً-ٰـ]', '', 'g'), 'أإآٱىةؤئ', 'اااايهوي'), 'ء', ''), '\s+', ' ', 'g'))) as k
-      from users u
-  ), uniq as (
-    select k, (array_agg(id))[1] as id from norm where k <> '' group by k having count(*) = 1
-  )
-  update tickets t set receiver_user_id = uniq.id
-    from uniq
-   where t.receiver_user_id is null
-     and lower(btrim(regexp_replace(replace(translate(regexp_replace(t.receiver, '[ً-ٰـ]', '', 'g'), 'أإآٱىةؤئ', 'اااايهوي'), 'ء', ''), '\s+', ' ', 'g'))) = uniq.k;
-  insert into data_migrations (name) values ('060_ticket_receivers');
-end $$;
 
 -- الإصدار 61: هوية المنشأة من الإعدادات (نفس ترحيل 061)
 alter table company_settings add column if not exists configured_at    timestamptz;
@@ -1972,15 +1755,6 @@ alter table company_settings add column if not exists bank_name        text;
 alter table company_settings add column if not exists bank_iban        text;
 alter table company_settings add column if not exists logo_url         text;
 alter table company_settings add column if not exists logo_header_url  text;
-
-do $$
-begin
-  if exists (select 1 from data_migrations where name = '061_company_identity') then return; end if;
-  update company_settings
-     set configured_at = now()
-   where id = 1 and btrim(coalesce(company_name, '')) <> '' and btrim(coalesce(vat_number, '')) <> '';
-  insert into data_migrations (name) values ('061_company_identity');
-end $$;
 
 -- الإصدار 62: تخزين الملفات (نفس ترحيل 062)
 create table if not exists stored_files (

@@ -103,23 +103,6 @@ test("configured_at follows completeness; changed fields are reported for the au
   assert.ok(r2.profile.configuredAt);
 });
 
-test("061 backfill marks an existing, filled-in server configured and leaves its values untouched", async () => {
-  await q(`update company_settings set company_name = 'شركة قائمة', tax_legal_name = 'قائمة', vat_number = $1, cr_number = $2, phone = '0500000000',
-             configured_at = null, logo_url = null, logo_header_url = null, bank_iban = null where id = 1`, [VAT, CR]);
-  await q(`delete from data_migrations where name = '061_company_identity'`);
-  await q(readFileSync("db/migrations/061_company_identity.sql", "utf8"));
-  const s = (await q(`select * from company_settings where id = 1`)).rows[0];
-  assert.ok(s.configured_at);
-  assert.deepEqual([s.company_name, s.vat_number, s.phone, s.logo_url, s.logo_header_url, s.bank_iban],
-    ["شركة قائمة", VAT, "0500000000", null, null, null], "values untouched; no logo is invented");
-  // a blank (fresh) row is not marked configured by the same backfill
-  await q(`update company_settings set company_name = '', vat_number = null, configured_at = null, logo_url = null where id = 1`);
-  await q(`delete from data_migrations where name = '061_company_identity'`);
-  await q(readFileSync("db/migrations/061_company_identity.sql", "utf8"));
-  const blank = (await q(`select configured_at, logo_url from company_settings where id = 1`)).rows[0];
-  assert.deepEqual([blank.configured_at, blank.logo_url], [null, null]);
-});
-
 test("display helpers: neutral product name and quoted company name in legal text", () => {
   assert.equal(brandName("  "), PRODUCT_NAME);
   assert.equal(brandName("شركة س"), "شركة س");

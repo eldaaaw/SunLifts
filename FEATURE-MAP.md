@@ -26,6 +26,7 @@ Conventions used below:
 | 7b / 7b-2 | Brand images uploaded per install (`/api/brand/<slot>`), neutral favicon, Puppeteer origin guard; static brand files removed | 062, 063 |
 | 8 | Every uploaded file behind `lib/storage.ts` (Postgres default, S3/R2 driver with in-house SigV4), `storage_gc` cleanup without bucket listing | 064 |
 | 9 | `PRINT_SECRET` fallback removed; legacy payment columns and the one-time review table dropped | 065 |
+| — | Pre-SaaS migrations 001–065 collapsed into `db/schema.sql` (full baseline incl. final role permissions and list seeds); `db/migrations/` restarts at `001_multi_tenancy.sql` | all |
 
 Test suites (12): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage.
 

@@ -125,20 +125,6 @@ test("upload sets a versioned /api/brand URL; remove clears it; nothing else cou
   assert.deepEqual(st.map((x) => x.slot), [...BRAND_SLOTS]);
 });
 
-test("063 keeps only uploaded assets: static paths, external URLs and mismatched slots are cleared", async () => {
-  const logo = await brand.uploadBrandAsset("logo", readFileSync(FIX.logo));
-  await q(`update company_settings set logo_header_url = '/brand/logo-header.png', letterhead_url = 'https://evil.example/lh.jpg',
-             signature_url = '/api/brand/stamp?v=abc', stamp_url = '/api/brand/stamp?v=0123456789ab', tech_signature_url = '', icon_url = '/brand/icon.png' where id = 1`);
-  await q(readFileSync("db/migrations/063_brand_urls_uploaded_only.sql", "utf8"));
-  const r = (await q(`select logo_url, logo_header_url, letterhead_url, signature_url, stamp_url, tech_signature_url, icon_url from company_settings`)).rows[0];
-  assert.deepEqual(r, { logo_url: logo.url, logo_header_url: null, letterhead_url: null, signature_url: null, stamp_url: "/api/brand/stamp?v=0123456789ab",
-    tech_signature_url: null, icon_url: null });
-  await q(readFileSync("db/migrations/063_brand_urls_uploaded_only.sql", "utf8"));
-  assert.equal((await q(`select logo_url from company_settings`)).rows[0].logo_url, logo.url, "re-running keeps uploaded assets");
-  await brand.removeBrandAsset("logo");
-  await q(`update company_settings set stamp_url = null`);
-});
-
 test("fresh install: no brand asset is set, so the UI shows the name and the neutral app icon", async () => {
   assert.equal(Object.keys(freshRow).length, 7);
   assert.ok(Object.values(freshRow).every((v) => v === null), JSON.stringify(freshRow));

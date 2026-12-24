@@ -17,7 +17,6 @@ let clientId: string, userId: string;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
-  await setup.query(readFileSync("db/migrations/046_execution_tracking.sql", "utf8"));   // إعادة التطبيق آمنة
   ex = await import("../lib/executions");
   db = await import("../lib/db");
   clientId = (await db.pool.query("insert into clients(name) values('عميل تنفيذ') returning id")).rows[0].id;

@@ -178,66 +178,6 @@ test("relink must keep the count; a same-size swap is allowed and closes open ag
 });
 
 /* 7 */
-test("legacy backfill (059 on a pre-059 database): none, fewer, more, ambiguous, building-has-more; visits & templates", async () => {
-  const c = await newClient();
-  // pre-059 confirmed contracts, created directly (as old versions of the app left them)
-  const legacy = async (count: number, location: string) => {
-    const id = (await q(`insert into documents (root_id, doc_type, status, client_id, title, project_location, meta, subtotal, total, serial_number)
-      values (gen_random_uuid(), 'contract', 'draft', $1, 'قديم', $2, $3, 1000, 1000, $4) returning id`,
-      [c, location, JSON.stringify({ elevatorsCount: count, startDate: "2026-01-01", endDate: "2099-12-31" }), `L-${++n}`])).rows[0].id as string;
-    await q(`update documents set root_id = id where id = $1`, [id]);
-    await q(`update documents set status = 'confirmed', confirmed_at = now() where id = $1`, [id]);
-    return id;
-  };
-  const link = (root: string, ids: string[]) => q(`insert into contract_elevators_link (contract_root_id, elevator_id) select $1, unnest($2::uuid[])`, [root, ids]);
-
-  const none = await legacy(2, "حي قديم 1");                                    // nothing linked → seed
-  const fewerB = await building(c, "حي قديم 2", 1);
-  const fewer = await legacy(3, "حي قديم 2"); await link(fewer, fewerB.ids);     // 1 of 3, single building → top up 2
-  const moreB = await building(c, "حي قديم 3", 3);
-  const more = await legacy(2, "حي قديم 3"); await link(more, moreB.ids);        // 3 of 2 → review
-  const m1 = await building(c, "حي قديم 4", 1), m2 = await building(c, "حي قديم 5", 1);
-  const multi = await legacy(3, "حي قديم 4"); await link(multi, [...m1.ids, ...m2.ids]); // 2 of 3 in two buildings → review
-  const bigB = await building(c, "حي قديم 6", 4);
-  const big = await legacy(2, "حي قديم 6");                                      // nothing linked, building has 4 > 2 → review
-  const auto = await building(c, "حي قديم 7", 0);
-  const autoE = (await q(`insert into elevators (building_id, name_or_number) values ($1, 'مصعد 1') returning id`, [auto.id])).rows[0].id;
-
-  // visits: one matching the linked count after seeding (→ ids), one mismatched (→ positional review)
-  await q(`insert into monthly_visits (contract_root_id, service_month, original_date, scheduled_date, site_name, floors, elevators_count, checklist, status, completed_at)
-           values ($1, '2025-12-01', '2025-12-04', '2025-12-04', 's', '', 2, $2, 'completed_clear', now()),
-                  ($3, '2025-12-01', '2025-12-04', '2025-12-04', 's', '', 1, $4, 'completed_clear', now())`,
-    [none, JSON.stringify([{ number: 1, title: "1", checks: [{ id: "a", label: "x", state: "ok", note: "" }] }, { number: 2, title: "2", checks: [{ id: "a", label: "x", state: "issue", note: "n" }] }]),
-     more, JSON.stringify([{ number: 1, title: "1", checks: [{ id: "a", label: "x", state: "ok", note: "" }] }])]);
-  await q(`insert into visit_checklist_templates (contract_root_id, elevator_no, title, checks) values ($1, 2, 'قالب', '[]')`, [none]);
-
-  await q(`delete from data_migrations where name = '059_contract_elevators'`);
-  await q(`update elevators set needs_details = false`);
-  await q(readFileSync("db/migrations/059_contract_elevators.sql", "utf8"));
-
-  assert.deepEqual(await status(none), { typed: 2, linked: 2, agreement: "equal" });
-  assert.ok((await linked(none)).every((e) => e.needs_details));
-  assert.deepEqual(await status(fewer), { typed: 3, linked: 3, agreement: "equal" });
-  assert.equal((await linked(fewer))[0].id, fewerB.ids[0], "existing link kept, two placeholders added");
-  assert.deepEqual(await reviews(more), ["more_linked", "visit_history_positional"]);
-  assert.equal((await status(more)).linked, 3, "never unlinked automatically");
-  assert.deepEqual(await reviews(multi), ["multi_building"]);
-  assert.deepEqual(await reviews(big), ["building_has_more"]);
-  assert.equal((await status(big)).linked, 0);
-  assert.ok((await q(`select needs_details from elevators where id = $1`, [autoE])).rows[0].needs_details, "old auto-named «مصعد N» flagged");
-  // visit converted by position (counts matched after seeding): elevatorId on each item, snapshot filled
-  const ids = (await linked(none)).map((e) => e.id);
-  const v = (await q(`select elevator_ids, checklist from monthly_visits where contract_root_id = $1`, [none])).rows[0];
-  assert.deepEqual(v.elevator_ids, ids);
-  assert.deepEqual(v.checklist.map((x: { elevatorId: string }) => x.elevatorId), ids);
-  const t = (await q(`select elevator_id from visit_checklist_templates where contract_root_id = $1`, [none])).rows[0];
-  assert.equal(t.elevator_id, ids[1]);
-  // the mismatched visit keeps its positional history (no ids)
-  assert.deepEqual((await q(`select elevator_ids from monthly_visits where contract_root_id = $1`, [more])).rows[0].elevator_ids, []);
-  void bigB; void moreB;
-});
-
-/* 8 */
 test("generated visits snapshot the linked elevators; checklist items carry elevatorId; placeholders never block finishing", async () => {
   const c = await newClient();
   const root = await draft(c, 3, "الملاوي");

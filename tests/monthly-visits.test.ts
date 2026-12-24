@@ -36,14 +36,6 @@ before(async () => {
   await setup.query(readFileSync("db/schema.sql", "utf8"));
   // fresh installs start with a blank company row (migration 061); confirming documents needs a complete identity
   await setup.query(`update company_settings set company_name = 'منشأة اختبار', tax_legal_name = 'منشأة اختبار', vat_number = '300000000000003', cr_number = '1010000000' where id = 1`);
-  // Applying an upgrade twice must preserve constraints and stored results.
-  await setup.query(
-    readFileSync("db/migrations/012_monthly_visits.sql", "utf8"),
-  );
-  await setup.query(
-    readFileSync("db/migrations/022_transaction_only_contracts.sql", "utf8"),
-  );
-  await setup.query(readFileSync("db/migrations/041_contract_visit_day.sql", "utf8"));
   visits = await import("../lib/visits");
   documents = await import("../lib/documents");
   quotes = await import("../lib/quote-tracking");

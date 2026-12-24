@@ -72,18 +72,15 @@ before(async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  // database as it was before 064 (bytea columns), with legacy rows, then migration 064
-  const schema = readFileSync("db/schema.sql", "utf8");
-  const cut = schema.indexOf("\n-- الإصدار 64");
-  assert.ok(cut > 0, "064 marker in schema.sql");
   await setup.query("drop schema public cascade; create schema public");
-  await setup.query(schema.slice(0, cut));
-  await seedLegacy();
-  await setup.query(readFileSync("db/migrations/064_storage_unified.sql", "utf8"));
+  await setup.query(readFileSync("db/schema.sql", "utf8"));
   db = await import("../lib/db");
   st = await import("../lib/storage");
   gc = await import("../lib/storage-gc");
   brand = await import("../lib/brand-assets");
+  // one inspection with a photo stored through the real upload path (Postgres driver)
+  ids.inspection = (await setup.query(`insert into inspections (serial) values ('INS-T-0001') returning id`)).rows[0].id;
+  ids.photo = await (await import("../lib/inspections")).addPhoto(ids.inspection, "image/png", png);
 });
 after(async () => { server?.close(); await setup.end(); await db?.pool.end(); });
 
@@ -95,20 +92,7 @@ async function withS3<T>(fn: () => Promise<T>, extra: Record<string, string> = {
   try { return await fn(); } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
 }
 
-/* ---------- legacy rows (pre-064) ---------- */
-const legacy = { photo: Buffer.from("legacy-photo-bytes"), proof: Buffer.from("%PDF-legacy"), file: Buffer.from("legacy-blacklist"), logo: png };
 const ids: Record<string, string> = {};
-async function seedLegacy() {
-  ids.client = (await setup.query(`insert into clients (name) values ('عميل قديم') returning id`)).rows[0].id;
-  ids.inspection = (await setup.query(`insert into inspections (serial) values ('INS-OLD-1') returning id`)).rows[0].id;
-  ids.photo = (await setup.query(`insert into inspection_photos (inspection_id, mime, size, data, caption) values ($1, 'image/jpeg', $2, $3, 'واجهة') returning id`,
-    [ids.inspection, legacy.photo.length, legacy.photo])).rows[0].id;
-  ids.file = (await setup.query(`insert into client_blacklist_files (client_id, name, mime, size, data) values ($1, 'إثبات.pdf', 'application/pdf', $2, $3) returning id`,
-    [ids.client, legacy.file.length, legacy.file])).rows[0].id;
-  ids.support = (await setup.query(`insert into civil_defense_supports (shift_date, agent, amount) values ('2026-01-01', 'مندوب', 100) returning id`)).rows[0].id;
-  await setup.query(`insert into civil_defense_proofs (support_id, name, mime, size, data) values ($1, 'proof.pdf', 'application/pdf', $2, $3)`, [ids.support, legacy.proof.length, legacy.proof]);
-  await setup.query(`insert into stored_files (key, mime, size, sha256, data) values ('brand/logo', 'image/png', $1, $2, $3)`, [legacy.logo.length, sha(legacy.logo), legacy.logo]);
-}
 
 test("AWS SigV4 reference vector (S3 docs, GET Object) and RFC 3986 encoding", () => {
   const r = signV4({ method: "GET", path: "/test.txt", region: "us-east-1", service: "s3",
@@ -118,28 +102,6 @@ test("AWS SigV4 reference vector (S3 docs, GET Object) and RFC 3986 encoding", (
   assert.equal(r.signature, "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41");
   assert.match(r.authorization, /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/20130524\/us-east-1\/s3\/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=/);
   assert.equal(encodeRfc3986("a b!*'()~é"), "a%20b%21%2A%27%28%29~%C3%A9");
-});
-
-test("migration 064 moved every bytea row into storage, kept metadata, dropped data, and moved the old brand key", async () => {
-  const cols = (await q(`select table_name from information_schema.columns where table_schema = 'public' and column_name = 'data'
-                           and table_name in ('inspection_photos', 'client_blacklist_files', 'civil_defense_proofs')`)).rows;
-  assert.deepEqual(cols, [], "data columns dropped");
-  const p = (await q(`select storage_key, sha256, caption, size from inspection_photos where id = $1`, [ids.photo])).rows[0];
-  assert.deepEqual([p.storage_key, p.sha256, p.caption, p.size], [`inspection-photos/${ids.photo}`, sha(legacy.photo), "واجهة", legacy.photo.length]);
-  assert.ok((await st.storage.get(p.storage_key))!.data.equals(legacy.photo));
-  const f = (await q(`select storage_key, sha256, name from client_blacklist_files where id = $1`, [ids.file])).rows[0];
-  assert.deepEqual([f.storage_key, f.sha256, f.name], [`blacklist/${ids.file}`, sha(legacy.file), "إثبات.pdf"]);
-  const pr = (await q(`select storage_key, sha256 from civil_defense_proofs where support_id = $1`, [ids.support])).rows[0];
-  assert.match(pr.storage_key, /^civil-defense\/[0-9a-f-]{36}$/);
-  assert.ok((await st.storage.get(pr.storage_key))!.data.equals(legacy.proof));
-  const b = (await q(`select storage_key, sha256 from brand_assets where slot = 'logo'`)).rows[0];
-  assert.match(b.storage_key, /^brand\/logo\/[0-9a-f-]{36}$/);
-  assert.equal(b.sha256, sha(legacy.logo));
-  assert.equal(await st.storage.get("brand/logo"), null, "the overwrite-in-place key is gone");
-  // idempotent: re-running changes nothing
-  await q(readFileSync("db/migrations/064_storage_unified.sql", "utf8"));
-  assert.equal((await q(`select storage_key from inspection_photos where id = $1`, [ids.photo])).rows[0].storage_key, p.storage_key);
-  assert.equal(Number((await q(`select count(*) n from storage_gc`)).rows[0].n), 0, "migration queues nothing for deletion");
 });
 
 test("config validation never touches the network; unknown drivers and bad S3 settings are reported", () => {
@@ -326,9 +288,9 @@ test("storage-copy: postgres -> s3 copies every referenced file, verifies, and s
   const { copyAll } = await import("../scripts/storage-copy");
   await withS3(async () => {
     const first = await copyAll("postgres", "s3");
-    assert.ok(first.total >= 3 && first.copied === first.total && !first.failed.length && !first.missing.length, JSON.stringify(first));
+    assert.ok(first.total >= 1 && first.copied === first.total && !first.failed.length && !first.missing.length, JSON.stringify(first));
     const photoKey = (await q(`select storage_key from inspection_photos where id = $1`, [ids.photo])).rows[0].storage_key;
-    assert.ok(s3.objects.get(`test/default/${photoKey}`)!.data.equals(legacy.photo));
+    assert.ok(s3.objects.get(`test/default/${photoKey}`)!.data.equals(png));
     const again = await copyAll("postgres", "s3");
     assert.equal(again.skipped, again.total);
   });
