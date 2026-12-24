@@ -43,8 +43,6 @@ services:
       # دور التشغيل elevator_app (بلا مشرف ولا تجاوز لـ RLS؛ التطبيق يرفض غيره). الترحيلات والنسخ الاحتياطي بالمشرف elevator
       DATABASE_URL: postgres://elevator_app:${APP_DB_PASSWORD:?شغّل ./update.sh --no-pull لتوليد APP_DB_PASSWORD}@db:5432/elevator
       DATABASE_SSL: "false"          # الاتصال داخل الشبكة الداخلية للحاويات
-      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-admin}
-      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?شغّل ./install.sh أولاً لإنشاء ملف .env}
       # أسرار التوقيع (lib/secrets.ts): install.sh وupdate.sh يولّدان الناقص منها في .env. السرّ الناقص يُفشل /api/health
       SESSION_SECRET: ${SESSION_SECRET:-}
       RENDER_SECRET: ${RENDER_SECRET:-}

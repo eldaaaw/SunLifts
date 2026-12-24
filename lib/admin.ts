@@ -1,16 +1,23 @@
 import { pgErrorCode, db, withTx, type Queryable } from "./db";
 import { JOB_TITLE_MAX, specialtyOfJob, type Specialty } from "./specialty";
 import { HttpError } from "./errors";
-import { checkPasswordStrength, destroyUserSessions, hashPassword } from "./auth";
+import { destroyUserSessions } from "./auth";
+import { checkPasswordStrength, hashPassword, USERNAME, USERNAME_HINT } from "./password";
+import { saudiMobile } from "./phone";
 import { PERM_KEYS } from "./permissions";
 
 export type UserRow = { id: string; username: string; displayName: string; roleId: string; roleName: string; isAdmin: boolean; active: boolean; lastLoginAt: string | null; phone: string; specialty: Specialty | null; jobTitle: string };
 
-/** الجوال والمهنة: يُنظَّفان، والتخصص يُشتق من المهنة (لا يُرسَل) */
+/**
+ * الجوال والمهنة: يُنظَّفان، والتخصص يُشتق من المهنة (لا يُرسَل). الجوال اختياري، ويُدخل به المستخدم أيضاً:
+ * جوال سعودي يُحفظ «05XXXXXXXX» مهما كُتب (ترحيل 004)، وفريد داخل المنشأة.
+ */
 function checkProfile(p: { phone?: string; jobTitle?: string }) {
-  // الأرقام الهندية تُحوَّل أولاً (\d لا يطابقها)، ثم يبقى الرقم و+ والمسافات والشرطات فقط
-  const phone = p.phone === undefined ? undefined : p.phone.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/[^\d+\s-]/g, "").replace(/\s+/g, " ").trim();
-  if (phone !== undefined && phone.length > 30) throw new HttpError(400, "رقم الجوال طويل جداً");
+  let phone: string | undefined;
+  if (p.phone !== undefined && p.phone.trim()) {
+    phone = saudiMobile(p.phone) ?? undefined;
+    if (!phone) throw new HttpError(400, "رقم الجوال: جوال سعودي مثل 05XXXXXXXX");
+  } else if (p.phone !== undefined) phone = "";
   const jobTitle = p.jobTitle === undefined ? undefined : p.jobTitle.replace(/\s+/g, " ").trim();
   if (jobTitle !== undefined && jobTitle.length > JOB_TITLE_MAX) throw new HttpError(400, `المسمى الوظيفي طويل جداً (الحد ${JOB_TITLE_MAX} حرفاً)`);
   return { phone, jobTitle, specialty: jobTitle === undefined ? undefined : specialtyOfJob(jobTitle) };
@@ -18,7 +25,10 @@ function checkProfile(p: { phone?: string; jobTitle?: string }) {
 export type RoleRow = { id: string; name: string; permissions: string[]; isAdmin: boolean; users: number };
 export type AuditRow = { id: number; at: string; username: string | null; action: string; target: string | null; detail: string | null };
 
-const USERNAME = /^[A-Za-z0-9._@-]{3,50}$/;
+/** تكرار في users: الجوال (فهرس users_tenant_phone_key) أو اسم المستخدم */
+const duplicateUser = (e: unknown) => (e as { constraint?: string }).constraint === "users_tenant_phone_key"
+  ? new HttpError(409, "رقم الجوال مسجّل لمستخدم آخر في المنشأة")
+  : new HttpError(409, "اسم المستخدم مستخدم مسبقاً");
 
 export async function listUsers(): Promise<UserRow[]> {
   const { rows } = await db.query(
@@ -51,7 +61,7 @@ async function lowestRole(): Promise<string> {
 export async function createUser(i: { username: string; displayName: string; password: string; roleId?: string; phone?: string; jobTitle?: string }) {
   const username = i.username.trim(), displayName = i.displayName.trim();
   const prof = checkProfile(i);
-  if (!USERNAME.test(username)) throw new HttpError(400, "اسم المستخدم: 3 إلى 50 حرفاً إنجليزياً أو أرقاماً أو . _ - @");
+  if (!USERNAME.test(username)) throw new HttpError(400, USERNAME_HINT);
   if (!displayName) throw new HttpError(400, "الاسم الظاهر مطلوب");
   checkPasswordStrength(i.password);
   try {
@@ -59,7 +69,7 @@ export async function createUser(i: { username: string; displayName: string; pas
       [username, displayName.slice(0, 100), await hashPassword(i.password), i.roleId ?? (await lowestRole()), prof.phone ?? "", prof.specialty ?? null, prof.jobTitle ?? ""]);
     return r.rows[0].id as string;
   } catch (e) {
-    if (pgErrorCode(e) === "23505") throw new HttpError(409, "اسم المستخدم مستخدم مسبقاً");
+    if (pgErrorCode(e) === "23505") throw duplicateUser(e);
     if (pgErrorCode(e) === "23503") throw new HttpError(400, "الدور غير موجود");
     throw e;
   }
@@ -89,7 +99,7 @@ export async function updateUser(id: string, me: string, p: { displayName?: stri
     if (prof.phone !== undefined) await c.query(`update users set phone = $2 where id = $1`, [id, prof.phone]);
     if (prof.jobTitle !== undefined) await c.query(`update users set job_title = $2, specialty = $3 where id = $1`, [id, prof.jobTitle, prof.specialty]);
     if (p.password) { checkPasswordStrength(p.password); await c.query(`update users set password_hash = $2 where id = $1`, [id, await hashPassword(p.password)]); }
-  });
+  }).catch((e) => { throw pgErrorCode(e) === "23505" ? duplicateUser(e) : e; });
   if (p.active === false || p.password || p.roleId !== undefined) await destroyUserSessions(id);   // يُجبَر على الدخول من جديد بصلاحياته الجديدة
 }
 

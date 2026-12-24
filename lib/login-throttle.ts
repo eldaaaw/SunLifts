@@ -1,13 +1,16 @@
-import { db, unbound, unboundTx } from "./db";
+import { db, requireTenantId, unbound, unboundTx } from "./db";
 
 /**
  * حماية الدخول من التخمين (جدول auth_throttle، ترحيل 057). في Postgres لا في الذاكرة: تبقى بعد إعادة التشغيل،
  * ومشتركة بين كل نسخ التطبيق، والتحديث ذرّي بقفل الصف (محاولتان متزامنتان تُحسبان اثنتين).
  *
  * أربعة «دلاء» بمفاتيح مستقلة:
- *  - acct:<الاسم>        محاولات الدخول بلا كوكي جهاز معروف، مهما تغيّر العنوان (لا يتجاوزه تزوير العنوان).
+ *  - acct:<المنشأة>:<الحساب> محاولات الدخول بلا كوكي جهاز معروف، مهما تغيّر العنوان (لا يتجاوزه تزوير العنوان).
+ *                        لكل منشأة دلاؤها: «alice» في منشأة لا تُقفل «alice» في غيرها. الحساب = اسم المستخدم الموجود
+ *                        (فالدخول باسمه أو بجواله دلو واحد)، وإلا ما كُتب (الجوال بصيغته الموحدة أو الاسم بحروف صغيرة).
  *  - dev:<الجهاز>:<المستخدم> محاولات من جهاز معروف لهذا المستخدم (lib/device-cookie.ts): لا يوقفها قفل الحساب.
  *  - ip:<العنوان>        رشّ كلمات مرور على حسابات كثيرة من عنوان واحد (العنوان الموثوق فقط، lib/client-ip.ts).
+ *                        عام لا لكل منشأة: الرشّ عبر منشآت كثيرة من عنوان واحد يُحسب معاً.
  *  - confirm:<المستخدم>  تأكيد الإجراءات الخطرة بكلمة المرور (بعد الدخول).
  * القيم المحددة هنا هي ما اعتُمد: 5 محاولات خاطئة مجاناً ثم انتظار 1 ← 2 ← 4 ← 8 ← 15 دقيقة (حد أعلى)،
  * ويعود العدّاد للصفر بعد 24 ساعة بلا خطأ؛ والعنوان 30 محاولة خاطئة في 15 دقيقة ثم 15 دقيقة.
@@ -24,7 +27,7 @@ const MAX_MEMORY_MS = 24 * 60 * MIN;
 
 export const normalizeUsername = (u: string) => u.trim().toLowerCase();
 export const throttleKey = {
-  account: (username: string) => `acct:${normalizeUsername(username)}`,
+  account: (tenantId: string, subject: string) => `acct:${tenantId}:${normalizeUsername(subject)}`,
   device: (deviceId: string, userId: string) => `dev:${deviceId}:${userId}`,
   ip: (ip: string) => `ip:${ip}`,
   confirm: (userId: string) => `confirm:${userId}`,
@@ -98,10 +101,11 @@ export async function pruneThrottle(now = new Date()) {
  * دلاء العناوين لا تُمسّ (تخص كل من يشارك العنوان).
  */
 export async function clearLoginThrottle(username: string): Promise<number> {
+  const tenantId = await requireTenantId();
   const u = (await db.query<{ id: string }>(`select id from users where lower(username) = $1`, [normalizeUsername(username)])).rows[0];
   const r = await unbound.query(
     `delete from auth_throttle where key = $1 or ($2::text is not null and (key = 'confirm:' || $2 or key like 'dev:%:' || $2))`,
-    [throttleKey.account(username), u?.id ?? null]);
+    [throttleKey.account(tenantId, username), u?.id ?? null]);
   return r.rowCount ?? 0;
 }
 

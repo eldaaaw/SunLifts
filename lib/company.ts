@@ -1,7 +1,9 @@
 import { cache } from "react";
+import { cookies } from "next/headers";
 import { db, type Queryable, optionalTenantId, withTenant } from "./db";
 import { HttpError } from "./errors";
-import { soleTenantId } from "./tenants";
+import { COMPANY_COOKIE } from "./company-code";
+import { soleTenantId, tenantBySlug } from "./tenants";
 import {
   bankGaps, brandName, companyVatError, crError, gapsText, ibanError, identityGaps, normalizeCr, normalizeIban,
   type CompanyProfile,
@@ -28,13 +30,20 @@ export async function loadCompany(q: Q = db): Promise<CompanyProfile> {
 }
 
 /**
- * الاسم والشعار والتواصل للواجهة (مرة واحدة لكل طلب). المستأجر: مستأجر الطلب، وقبل الدخول المنشأة الوحيدة في التثبيت إن وُجدت؛
- * وإلا اسم المنتج بلا شعار. روابط الصور العامة تحمل رمز المنشأة (t=) فتُعرض بلا جلسة (صفحة الدخول ولوحة التلفاز).
+ * الاسم والشعار والتواصل للواجهة (مرة واحدة لكل طلب). المستأجر: مستأجر الطلب؛ وقبل الدخول رمز المنشأة المتذكَّر على الجهاز
+ * (lib/company-code.ts) ثم المنشأة الوحيدة في التثبيت إن وُجدت؛ وإلا اسم المنتج بلا شعار. روابط الصور العامة تحمل رمز
+ * المنشأة (t=) فتُعرض بلا جلسة (صفحة الدخول ولوحة التلفاز).
  */
+async function rememberedTenantId(): Promise<string | null> {
+  try {
+    const t = await tenantBySlug((await cookies()).get(COMPANY_COOKIE)?.value);
+    return t?.status === "active" ? t.id : null;
+  } catch { return null; }             // خارج طلب (سكربت أو اختبار)
+}
 export const companyBrand = cache(async () => {
   const neutral = { name: brandName(""), companyName: "", email: "", phone: "", logoUrl: null, logoHeaderUrl: null, iconUrl: null };
   try {
-    const tenantId = (await optionalTenantId()) ?? (await soleTenantId());
+    const tenantId = (await optionalTenantId()) ?? (await rememberedTenantId()) ?? (await soleTenantId());
     if (!tenantId) return neutral;
     return await withTenant(tenantId, async () => {
       const r = (await db.query(`select c.company_name, c.email, c.phone, c.logo_url, c.logo_header_url, c.icon_url, t.slug

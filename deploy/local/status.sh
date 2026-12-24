@@ -16,6 +16,8 @@ for k in "${SIGNING_SECRETS[@]}"; do
 done
 echo "  SESSION_SECRET، RENDER_SECRET، LINK_SECRET (مستقلة)"
 [ -n "$(env_get APP_DB_PASSWORD)" ] || flag "APP_DB_PASSWORD غير موجود في .env: التطبيق لا يتصل بالقاعدة بدونه. شغّل ./update.sh --no-pull"
+users="$(dbpsql -d elevator -c 'select count(*) from users' 2> /dev/null || echo '?')"
+[ "$users" != "0" ] || flag "لا يوجد أي مستخدم: لا أحد يستطيع الدخول. شغّل ./create-tenant.sh"
 
 echo; echo "== مخزن الملفات =="
 drv="$(env_get STORAGE_DRIVER postgres)"

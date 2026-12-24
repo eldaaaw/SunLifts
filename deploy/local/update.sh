@@ -24,6 +24,8 @@ log "٤) تطبيق ترحيلات القاعدة (آمنة لو أُعيدت)"
 compose up -d db > /dev/null
 apply_migrations elevator
 set_app_role_password            # دور التشغيل elevator_app (ترحيل 003): دخوله بكلمة مروره من .env
+# لا مستخدمين (تثبيت لم يُنشأ مديره بعد): الدخول لم يعد يُنشئ مديراً من BASIC_AUTH_* (الخطوة 4)
+[ "$(dbpsql -d elevator -c 'select count(*) from users')" != "0" ] || warn "لا يوجد أي مستخدم في القاعدة: شغّل ./create-tenant.sh لإنشاء المنشأة ومديرها"
 
 log "٥) تشغيل النسخة الجديدة"
 compose up -d

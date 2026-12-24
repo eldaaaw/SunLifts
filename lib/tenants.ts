@@ -1,4 +1,5 @@
 import { unbound, withTenant } from "./db";
+import { normalizeCompanyCode } from "./company-code";
 
 /**
  * البحث عن المستأجر قبل ربطه (دوال SECURITY DEFINER ضيقة في القاعدة، ترحيل 002): لا وصول آخر لجدول tenants قبل الدخول.
@@ -6,9 +7,9 @@ import { unbound, withTenant } from "./db";
 export type TenantRef = { id: string; name: string; status: string };
 
 /** المستأجر برمز المنشأة (slug)، أو null */
-export async function tenantBySlug(slug: string): Promise<TenantRef | null> {
-  const s = (slug ?? "").trim().toLowerCase();
-  if (!/^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/.test(s)) return null;
+export async function tenantBySlug(slug: string | null | undefined): Promise<TenantRef | null> {
+  const s = normalizeCompanyCode(slug);
+  if (!s) return null;
   return ((await unbound.query(`select id, name, status from tenant_by_slug($1)`, [s])).rows[0] as TenantRef | undefined) ?? null;
 }
 /** المستأجر الوحيد النشط (تثبيت بمنشأة واحدة)، أو null إن تعدد */

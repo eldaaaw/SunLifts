@@ -27,8 +27,12 @@ Conventions used below:
 | 8 | Every uploaded file behind `lib/storage.ts` (Postgres default, S3/R2 driver with in-house SigV4), `storage_gc` cleanup without bucket listing | 064 |
 | 9 | `PRINT_SECRET` fallback removed; legacy payment columns and the one-time review table dropped | 065 |
 | — | Pre-SaaS migrations 001–065 collapsed into `db/schema.sql` (full baseline incl. final role permissions and list seeds); `db/migrations/` restarts at `001_multi_tenancy.sql` | all |
+| 4A.1 | Multi-tenancy schema: `tenants`, `tenant_id` + `tenant_isolation` RLS policy on every tenant table, per-tenant unique keys and counters, composite FKs `(tenant_id, …)`, `create_tenant()` | 001 |
+| 4A.2 | Tenant context in `lib/db.ts` (`withTenant`, request tenant from the session, throws when unbound); sessions carry `tenant_id`; `tv_links`; SECURITY DEFINER lookups for pre-tenant entry points; share links and PDF bound to a tenant | 002 |
+| 4A.3 | Runtime role `elevator_app` (no superuser/BYPASSRLS, owns nothing), FORCE RLS, strict `insert_tenant_id()`; `lib/db.ts` refuses a privileged role (also `/api/health`) | 003 |
+| 4A.4 | Login = company code + username or Saudi mobile + password; per-company account buckets; `users.phone` normalized + unique per company; `scripts/create-tenant.ts` replaces the `BASIC_AUTH_*` bootstrap | 004 |
 
-Test suites (12): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage.
+Test suites (13): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy.
 
 ---
 
@@ -109,7 +113,7 @@ Elevator system
 
 | # | What it does | Entry points | Reads / writes | Who | Status |
 |---|---|---|---|---|---|
-| A1 | Username/password login with per-IP+username lockout; 7-day sliding DB session; change own password; re-enter password before dangerous actions; first login creates the admin from `BASIC_AUTH_USER/PASSWORD` | `app/login/page.tsx`, `components/login-form.tsx`, `app/api/auth/{login,logout,password,verify-password,confirm}/route.ts`, `middleware.ts`, `app/account/page.tsx` | `users`, `sessions`, `roles`, `audit_log` (`lib/auth.ts`) | Public (login); any user (password) | complete. `/api/auth/confirm` is **dead** (see §6) |
+| A1 | Login with company code (`tenants.slug`, remembered on the device; not asked when the install has one active company) + username or Saudi mobile (`users.phone`, normalized `05XXXXXXXX`, unique per company) + password; per-company account lockout + per-IP lockout; 7-day sliding DB session; change own password; re-enter password before dangerous actions; companies and their first admin are created by `scripts/create-tenant.ts` (`deploy/local/create-tenant.sh`) | `app/login/page.tsx`, `components/login-form.tsx`, `lib/login-attempt.ts`, `app/api/auth/{login,logout,password,verify-password,confirm}/route.ts`, `middleware.ts`, `app/account/page.tsx` | `users`, `sessions`, `roles`, `audit_log` (`lib/auth.ts`) | Public (login); any user (password) | complete. `/api/auth/confirm` is **dead** (see §6) |
 | A2 | Create/edit/deactivate users, roles as permission sets edited through a sections × actions matrix with auto-dependencies | `app/admin/page.tsx`, `components/admin-ui.tsx`, `app/api/admin/users*`, `app/api/admin/roles*` | `users`, `roles` (`lib/admin.ts`); matrix in `lib/permissions.ts` (`MATRIX`, `PERM_REQUIRES`) | `users.manage`; deleting a user needs own password (`app/api/admin/users/[id]/route.ts`) | complete |
 | A3 | Who-did-what log (logins, deletes, approvals…) | `app/admin/logs/page.tsx` | `audit_log` (written only by `audit()` in `lib/auth.ts`) | `users.manage` | complete |
 | A4 | (a) **Computed** alerts from live state (unpaid contracts, reminders, expiring contracts, quote follow-ups) — no table; (b) **stored** personal notices (task assigned, custody overdue) kept 30 days | `app/notifications/page.tsx`, `components/notifications-popover.tsx`, `app/api/notifications/{summary,read}/route.ts` | (a) `contract_tracking`, `quote_tracking`, `documents` (`lib/notifications.ts`); (b) `user_notifications` (`lib/user-notifications.ts`, written by `lib/tasks.ts`, `lib/accounts.ts`) | Any logged-in user; content filtered by permission | complete |

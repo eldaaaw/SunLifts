@@ -25,3 +25,14 @@ export function phoneKey(raw: string | undefined | null): string {
 }
 /** مفتاح الجوال لعمود في SQL (مطابق لـ phoneKey) */
 export const PHONE_KEY_SQL = (col: string) => `right(regexp_replace(translate(coalesce(${col}, ''), '٠١٢٣٤٥٦٧٨٩', '0123456789'), '\\D', '', 'g'), 9)`;
+/**
+ * جوال سعودي بالصيغة المحفوظة في users.phone «05XXXXXXXX»، أو null إن لم يكن جوالاً سعودياً.
+ * يقبل 05… و5… و9665… و+9665… و009665… بمسافات وشرطات وأقواس وأرقام هندية/فارسية. أي حرف آخر = ليس جوالاً
+ * (فاسم المستخدم «ali5» لا يُقرأ رقماً). مطابق لـ normalize_sa_mobile في القاعدة (ترحيل 004).
+ */
+export function saudiMobile(raw: string | undefined | null): string | null {
+  const s = (raw ?? "").replace(/[٠-٩]/g, (x) => String("٠١٢٣٤٥٦٧٨٩".indexOf(x))).replace(/[۰-۹]/g, (x) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(x)));
+  if (!/^\s*\+?[0-9\s()-]+$/.test(s)) return null;
+  const d = s.replace(/\D/g, "").replace(/^00/, "").replace(/^966/, "").replace(/^0/, "");
+  return /^5\d{8}$/.test(d) ? `0${d}` : null;
+}

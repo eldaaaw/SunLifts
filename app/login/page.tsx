@@ -4,16 +4,23 @@ import { redirect } from "next/navigation";
 import { currentUser } from "@/lib/auth";
 import { LoginForm } from "@/components/login-form";
 import { companyBrand } from "@/lib/company";
+import { cookies } from "next/headers";
+import { COMPANY_COOKIE, normalizeCompanyCode } from "@/lib/company-code";
+import { soleTenantId } from "@/lib/tenants";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "تسجيل الدخول" };
 
 const safeNext = (v: string | undefined) => (v && v.startsWith("/") && !v.startsWith("//") && !v.startsWith("/login") ? v : "/dashboard");
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
-  const next = safeNext((await searchParams).next);
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; c?: string }> }) {
+  const sp = await searchParams;
+  const next = safeNext(sp.next);
   if (await currentUser()) redirect(next);
   const brand = await companyBrand();
+  // رمز المنشأة: من الرابط (/login?c=الرمز) أو المتذكَّر على الجهاز. حقله يُخفى حين في التثبيت منشأة واحدة (الدخول بدونه)
+  const companyCode = normalizeCompanyCode(sp.c) ?? normalizeCompanyCode((await cookies()).get(COMPANY_COOKIE)?.value) ?? "";
+  const askCompany = !(await soleTenantId());
   return (
     <main dir="rtl" className="flex min-h-svh flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[calc(1.5rem+env(safe-area-inset-left))] pr-[calc(1.5rem+env(safe-area-inset-right))] text-foreground">
       <div className="flex flex-1 items-center justify-center py-14 sm:py-20">
@@ -30,7 +37,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           <p className="mt-3 mb-10 text-center text-[15px] leading-relaxed text-muted-foreground">
             أدخل بيانات حسابك للمتابعة.
           </p>
-          <LoginForm next={next} />
+          <LoginForm next={next} companyCode={companyCode} askCompany={askCompany} />
         </section>
       </div>
       <footer className="pb-7 text-center type-footnote">

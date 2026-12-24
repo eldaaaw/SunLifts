@@ -16,32 +16,10 @@ rand_hex() { openssl rand -hex "$1"; }
 if [ -f .env ]; then
   log "ملف .env موجود: لن يُعدَّل (كلمات المرور الحالية باقية)"
 else
-  user="admin"; pass=""
-  if [ -z "$yes" ]; then
-    read -r -p "اسم الدخول إلى النظام [admin]: " u; user="${u:-admin}"
-    while :; do
-      read -rs -p "كلمة مرور الدخول (10 أحرف فأكثر، اتركها فارغة لتوليد واحدة): " p1; echo
-      [ -z "$p1" ] && break
-      read -rs -p "أعد كتابتها: " p2; echo
-      [ "$p1" = "$p2" ] || { echo "غير متطابقتين، أعد المحاولة"; continue; }
-      [[ "$p1" =~ ^[A-Za-z0-9._@%+!^*~-]{10,}$ ]] || { echo "10 أحرف فأكثر، حروف وأرقام وبعض الرموز (. _ @ % + ! ^ * ~ -) فقط: بلا مسافات ولا \$ ولا # ولا اقتباس ولا :"; continue; }
-      pass="$p1"; break
-    done
-  fi
-  generated=""
-  if [ -z "$pass" ]; then pass="$(rand_hex 8)"; generated=1; fi
   cp env.example .env
-  sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=$(rand_hex 16)|; s|^BASIC_AUTH_USER=.*|BASIC_AUTH_USER=$user|; s|^BASIC_AUTH_PASSWORD=.*|BASIC_AUTH_PASSWORD=$pass|" .env
+  sed -i "s|^DB_PASSWORD=.*|DB_PASSWORD=$(rand_hex 16)|" .env
   chmod 600 .env
   log "أُنشئ ملف .env"
-  echo
-  echo "  ┌────────────────────────────────────────────────────────"
-  echo "  │ بيانات الدخول إلى النظام: احفظها الآن في مكان آمن"
-  echo "  │ المستخدم: $user"
-  echo "  │ كلمة المرور: $pass"
-  [ -n "$generated" ] && echo "  │ (مولَّدة تلقائياً. تُقرأ لاحقاً من ملف .env)"
-  echo "  └────────────────────────────────────────────────────────"
-  echo
 fi
 # أسرار التوقيع (SESSION_SECRET وRENDER_SECRET وLINK_SECRET): تُولَّد الناقصة فقط، في التثبيت الجديد وعند إعادة التشغيل على .env قديم
 ensure_signing_secrets
@@ -62,6 +40,14 @@ wait_app_healthy 420 || die "لم يصبح التطبيق سليماً. اقرأ
 log "تطبيق ترحيلات القاعدة (آمنة لو أُعيدت)"
 apply_migrations elevator
 set_app_role_password
+
+# المنشأة ومديرها الأول (لا حساب في .env): يسأل عن اسم المنشأة ورمزها واسم المدير وكلمة مروره، مرة واحدة فقط
+if [ "$(dbpsql -d elevator -c 'select count(*) from users')" = "0" ]; then
+  log "إنشاء المنشأة وحساب المدير"
+  "$HERE/create-tenant.sh" ${yes:+--yes} || warn "لم يُنشأ حساب المدير؛ شغّل ./create-tenant.sh لاحقاً"
+else
+  log "يوجد مستخدمون في القاعدة: لا حاجة لإنشاء المدير"
+fi
 
 log "نسخة احتياطية أولى للتحقق من أن النسخ يعمل"
 "$HERE/backup.sh"

@@ -1,8 +1,7 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "crypto";
-import { promisify } from "util";
+import { createHash, randomBytes } from "crypto";
 import { db, requireTenantId, unbound } from "./db";
 import { HttpError } from "./errors";
 import { COOKIE_NAME, SESSION_COOKIE_MAX_AGE, signSid, verifySigned } from "./session-cookie";
@@ -10,26 +9,11 @@ import { can, type Perm, type SessionUser } from "./permissions";
 import { clientIp } from "./client-ip";
 import { ACCOUNT_POLICY, checkThrottle, recordFailure, recordSuccess, throttleKey, throttledMessage } from "./login-throttle";
 
-const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
-const SESSION_DAYS = 7;
+import { verifyPassword } from "./password";
+/* كلمات المرور في lib/password.ts (يستعملها سكربت إنشاء المنشأة خارج Next أيضاً) */
+export { checkPasswordStrength, hashPassword, verifyPassword } from "./password";
 
-/* ---------------- كلمات المرور ---------------- */
-export async function hashPassword(pw: string): Promise<string> {
-  const salt = randomBytes(16);
-  const h = await scrypt(pw, salt, 64);
-  return `scrypt$${salt.toString("hex")}$${h.toString("hex")}`;
-}
-export async function verifyPassword(pw: string, stored: string): Promise<boolean> {
-  const [alg, saltHex, hashHex] = stored.split("$");
-  if (alg !== "scrypt" || !saltHex || !hashHex) return false;
-  const expected = Buffer.from(hashHex, "hex");
-  const got = await scrypt(pw, Buffer.from(saltHex, "hex"), expected.length);
-  return got.length === expected.length && timingSafeEqual(got, expected);
-}
-export function checkPasswordStrength(pw: string) {
-  if (pw.length < 8) throw new HttpError(400, "كلمة المرور 8 أحرف على الأقل");
-  if (pw.length > 200) throw new HttpError(400, "كلمة المرور طويلة جداً");
-}
+const SESSION_DAYS = 7;
 
 /* ---------------- الجلسات ---------------- */
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -125,19 +109,6 @@ export async function confirmOwnPassword(me: SessionUser, password: string, acti
 export async function confirmAdminPassword(me: SessionUser, password: string, action: string): Promise<void> {
   if (!me.isAdmin) throw new HttpError(403, "هذا الإجراء يتطلب صلاحيات المدير");
   await confirmOwnPassword(me, password, action);
-}
-
-/** أول تشغيل: لا مستخدمين => يُنشأ المدير من BASIC_AUTH_USER / BASIC_AUTH_PASSWORD الموجودتين في .env (ثم يُدار من صفحة الإدارة) */
-export async function ensureBootstrapAdmin() {
-  const n = Number((await db.query(`select count(*) n from users`)).rows[0].n);
-  if (n > 0) return;
-  const user = process.env.BASIC_AUTH_USER, pass = process.env.BASIC_AUTH_PASSWORD;
-  if (!user || !pass) return;
-  const role = (await db.query(`select id from roles where is_admin limit 1`)).rows[0];
-  if (!role) return;
-  await db.query(
-    `insert into users (username, display_name, password_hash, role_id) values ($1, $2, $3, $4) on conflict do nothing`,
-    [user.trim(), "المدير", await hashPassword(pass), role.id]);
 }
 
 /** إجراء على وثيقة: عرض، إنشاء (ونسخ)، تعديل (وحذف المسودة)، اعتماد، تصدير PDF */
