@@ -10,19 +10,21 @@ import { listOptions } from "@/lib/options";
 import { listUnits } from "@/lib/units";
 import { can, canAny, LIBRARY_ADD, LIBRARY_VIEW } from "@/lib/permissions";
 import { getLinkedContract } from "@/lib/quote-tracking";
-import { docPerm, pageGuard } from "@/lib/auth";
+import { docPerm, metadataUser, pageGuard } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const d = await loadDocument((await params).id).catch(() => null);
-  if (!d) return { title: "وثيقة غير موجودة" };
+  const me = await metadataUser();
+  const d = me ? await loadDocument((await params).id).catch(() => null) : null;
+  if (!me || !d || !can(me, docPerm(d.docType, "edit"))) return { title: "تعديل وثيقة" };
   const kind = d.docType === "contract" ? "عقد" : "عرض سعر";
   return { title: `تعديل ${kind} ${d.serialNumber ?? "مسودة"}` };
 }
 
 export default async function EditPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  await pageGuard();                     // الجلسة والإيقاف وكلمة المرور المؤقتة قبل أي استعلام
   const data = await loadDocument(id);
   if (!data) notFound();
   const me = await pageGuard(docPerm(data.docType, "edit"));

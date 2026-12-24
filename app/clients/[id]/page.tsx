@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { getClient, listClients } from "@/lib/clients";
 import { AppShell } from "@/components/app-shell";
 import { ClientProfileView } from "@/components/client-profile-view";
-import { pageGuard } from "@/lib/auth";
+import { metadataUser, pageGuard } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { listClientInspections } from "@/lib/inspections";
 import { clientAssets, contractSources } from "@/lib/assets";
@@ -15,7 +15,8 @@ import { db } from "@/lib/db";
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const data = await getClient((await params).id);
+  if (!(await metadataUser("clients.manage"))) return { title: "العميل" };
+  const data = await getClient((await params).id).catch(() => null);
   return { title: data ? `العميل ${data.client.name}` : "العميل" };
 }
 

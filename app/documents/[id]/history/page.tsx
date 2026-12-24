@@ -6,7 +6,8 @@ import { diffRevisions, type Change } from "@/lib/diff";
 import { money } from "@/lib/totals";
 import { RevisionBadge, TypeChip, btn, fmtDateTime } from "@/components/archive-ui";
 import { AppShell } from "@/components/app-shell";
-import { docPerm, pageGuard } from "@/lib/auth";
+import { docPerm, metadataUser, pageGuard } from "@/lib/auth";
+import { can } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -18,11 +19,13 @@ const MARK: Record<Change["type"], { sign: string; cls: string; sr: string }> = 
 };
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const d = await loadDocument((await params).id).catch(() => null);
-  return { title: d ? `سجل تعديلات ${d.serialNumber ?? "مسودة"}` : "سجل التعديلات" };
+  const me = await metadataUser();
+  const d = me ? await loadDocument((await params).id).catch(() => null) : null;
+  return { title: me && d && can(me, docPerm(d.docType, "view")) ? `سجل تعديلات ${d.serialNumber ?? "مسودة"}` : "سجل التعديلات" };
 }
 export default async function HistoryPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  await pageGuard();                     // الجلسة والإيقاف وكلمة المرور المؤقتة قبل أي استعلام
   const revs = await getRevisions(id);                      // الأحدث أولاً
   if (revs.length === 0) notFound();
 

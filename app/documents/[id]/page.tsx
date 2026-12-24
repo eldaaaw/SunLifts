@@ -27,7 +27,7 @@ import { CommissionBadge, ContractStateBadge, QuotePaymentBadge, QuoteStatusBadg
 import { PAYMENT_LABEL, QUOTE_LABEL, STATE_LABEL, type Balance } from "@/lib/tracking-labels";
 import { OpeningPaidEditor, SettleRemainingButton } from "@/components/balance-actions";
 import { slashDate } from "@/lib/dates";
-import { docPerm, pageGuard } from "@/lib/auth";
+import { docPerm, metadataUser, pageGuard } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { ContractVisits } from '@/components/contract-visits';
 import { AutoRefresh } from "@/components/auto-refresh";
@@ -49,14 +49,16 @@ import { clientTickets } from "@/lib/tickets-db";
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
-  const d = await loadDocument((await params).id).catch(() => null);
-  if (!d) return { title: "وثيقة غير موجودة" };
+  const me = await metadataUser();
+  const d = me ? await loadDocument((await params).id).catch(() => null) : null;
+  if (!me || !d || !can(me, docPerm(d.docType, "view"))) return { title: "وثيقة" };
   const kind = d.docType === "contract" ? "عقد" : "عرض سعر";
   return { title: `${kind} ${d.serialNumber ?? "مسودة"}` };
 }
 
 export default async function DocumentPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ part?: string; elevator?: string }> }) {
   const { id } = await params;
+  await pageGuard();                     // الجلسة والإيقاف وكلمة المرور المؤقتة قبل أي استعلام؛ الصلاحية بنوع الوثيقة بعد تحميلها
   const { part: partParam, elevator: elevatorParam } = await searchParams;
   const [data, revs, rootQ] = await Promise.all([loadDocument(id), getRevisions(id), db.query(`select root_id, subtotal, total, confirmed_at from documents where id = $1`, [id])]);
   if (!data) notFound();

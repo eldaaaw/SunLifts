@@ -4,12 +4,13 @@ import { getAgent, getAgentLines, getAgentSummaries, getPayments } from "@/lib/a
 import { todayRiyadh } from "@/lib/dates";
 import { AppShell } from "@/components/app-shell";
 import { AgentProfileView } from "@/components/agent-profile-view";
-import { pageGuard } from "@/lib/auth";
+import { metadataUser, pageGuard } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
+  if (!(await metadataUser("agents.view"))) return { title: "المندوب" };
   const a = await getAgent((await params).id).catch(() => null);
   return { title: a ? `المندوب ${a.name}` : "المندوب" };
 }

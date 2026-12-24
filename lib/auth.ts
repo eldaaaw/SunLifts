@@ -96,6 +96,16 @@ export async function pageGuard(...perms: Perm[]): Promise<SessionUser> {
   return u;
 }
 
+/**
+ * لـ generateMetadata: يعمل بالتوازي مع الصفحة لا بعد pageGuard، فلا يقرأ بيانات (اسم عميل، رقم وثيقة) إلا لمن ستعرضها
+ * له الصفحة نفسها: مسجَّل، منشأته نشطة، بلا كلمة مرور مؤقتة، ويملك إحدى الصلاحيات. وإلا null (عنوان عام بلا بيانات).
+ */
+export async function metadataUser(...perms: Perm[]): Promise<SessionUser | null> {
+  const u = await currentUser().catch(() => null);
+  if (!u || u.mustChangePassword) return null;
+  return !perms.length || perms.some((p) => can(u, p)) ? u : null;
+}
+
 /* ---------------- سجل العمليات ---------------- */
 export async function audit(u: { id?: string; username?: string } | null, action: string, target?: string, detail?: string) {
   try {
