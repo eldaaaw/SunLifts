@@ -164,3 +164,119 @@ test("scripts/tenant-status.ts suspends and reactivates, stamps status_changed_a
   await assert.rejects(cli("--slug", "no-such-co", "--suspend"), (e: { code?: number; stderr?: string }) => e.code === 1 && /لا توجد منشأة/.test(e.stderr ?? ""));
   await assert.rejects(cli("--slug", "beta"), (e: { code?: number }) => e.code === 1);
 });
+
+/* ---------- 4B.3: self-serve signup ---------- */
+
+const OWNER_PW = "Owner-Pass-123";
+const tenantCount = async () => Number((await setup.query(`select count(*) from tenants`)).rows[0].count);
+const form = (o: Partial<import("../lib/signup").SignupInput> = {}): import("../lib/signup").SignupInput => ({
+  companyName: "شركة جاما", companyCode: "gamma", ownerName: "مالك المنشأة", username: "owner", phone: "0501230001",
+  password: OWNER_PW, terms: true, ...o,
+});
+
+test("reserved slugs: the database list and lib/signup.ts are the same", async () => {
+  const su = await import("../lib/signup");
+  const sql = (await setup.query(`select reserved_slugs() as r`)).rows[0].r as string[];
+  assert.deepEqual([...sql].sort(), [...su.RESERVED_SLUGS].sort());
+  for (const s of ["admin", "api", "app", "www", "support", "default"]) assert.ok(sql.includes(s), s);
+});
+
+test("checkSlug: format, reserved (any case), taken, free", async () => {
+  const su = await import("../lib/signup");
+  assert.deepEqual(await su.checkSlug(" Al-Noor "), { ok: true, code: "al-noor" });
+  for (const [v, reason] of [["-bad", "invalid"], ["bad slug", "invalid"], ["", "invalid"], ["ADMIN", "reserved"], ["www", "reserved"], ["alpha", "taken"]] as const)
+    assert.equal((await su.checkSlug(v) as { reason?: string }).reason, reason, v);
+});
+
+test("signup creates the company and its owner together; the owner signs in with the new code only", async () => {
+  const su = await import("../lib/signup");
+  const la = await import("../lib/login-attempt");
+  await setup.query("truncate auth_throttle");
+  const r = await su.signup(form({ companyCode: " Gamma ", phone: "+966 50 123 0001" }), { ip: "10.9.0.1" });
+  assert.ok(r.ok && !r.decoy);
+  if (!r.ok || r.decoy) return;
+  assert.equal(r.code, "gamma");
+  const t = (await setup.query(`select slug, name, status, created_via, terms_accepted_at from tenants where id = $1`, [r.tenantId])).rows[0];
+  assert.deepEqual([t.slug, t.name, t.status, t.created_via, t.terms_accepted_at instanceof Date], ["gamma", "شركة جاما", "active", "signup", true]);
+  assert.equal(Number((await setup.query(`select count(*) from roles where tenant_id = $1`, [r.tenantId])).rows[0].count), 4, "seeded roles");
+  assert.ok(Number((await setup.query(`select count(*) from field_options where tenant_id = $1`, [r.tenantId])).rows[0].count) > 0, "seeded lists");
+  const u = (await setup.query(`select u.id, u.username, u.phone, u.must_change_password, r.is_admin from users u join roles r on r.id = u.role_id where u.tenant_id = $1`, [r.tenantId])).rows;
+  assert.deepEqual(u.map((x) => [x.id, x.username, x.phone, x.must_change_password, x.is_admin]), [[r.userId, "owner", "0501230001", false, true]]);
+  assert.equal((await setup.query(`select action, target from audit_log where tenant_id = $1`, [r.tenantId])).rows[0]?.action, "tenant.signup");
+  const ok = await la.loginToCompany({ companyCode: "gamma", identifier: "0501230001", password: OWNER_PW, ip: null });
+  assert.equal(ok.ok && ok.user.id, r.userId);
+  assert.equal((await la.loginToCompany({ companyCode: "alpha", identifier: "owner", password: OWNER_PW, ip: null })).ok, false);
+});
+
+test("invalid signups never leave a company behind; the decoy field creates nothing", async () => {
+  const su = await import("../lib/signup");
+  await setup.query("truncate auth_throttle");
+  const before = await tenantCount();
+  const cases: [Partial<import("../lib/signup").SignupInput>, number, string][] = [
+    [{ companyCode: "admin" }, 409, "companyCode"], [{ companyCode: "alpha" }, 409, "companyCode"], [{ companyCode: "x y" }, 400, "companyCode"],
+    [{ terms: false }, 400, "terms"], [{ phone: "12345" }, 400, "phone"], [{ password: "short-pw" }, 400, "password"],
+    [{ username: "a b" }, 400, "username"], [{ companyName: " " }, 400, "companyName"], [{ ownerName: "" }, 400, "ownerName"],
+  ];
+  for (const [o, status, field] of cases) {
+    const r = await su.signup(form({ companyCode: "delta", ...o }), { ip: "10.9.0.2" });
+    assert.deepEqual(r.ok ? "ok" : [r.status, r.field], [status, field], JSON.stringify(o));
+  }
+  assert.deepEqual(await su.signup(form({ companyCode: "delta", website: "http://spam.example" }), { ip: "10.9.0.2" }), { ok: true, decoy: true });
+  assert.equal(await tenantCount(), before);
+  assert.equal(await tenants.tenantBySlug("delta"), null);
+  // the database checks again for callers that bypass lib/signup.ts
+  await assert.rejects(db.unbound.query(`select * from signup_tenant('epsilon', 'Epsilon Co', 'bad name', 'o', 'scrypt$00$00', '0501230009', true)`), /username_invalid/);
+  await assert.rejects(db.unbound.query(`select * from signup_tenant('api', 'Epsilon Co', 'owner', 'o', 'scrypt$00$00', '0501230009', true)`), /slug_reserved/);
+  await assert.rejects(db.unbound.query(`select * from signup_tenant('epsilon', 'Epsilon Co', 'owner', 'o', 'plain', '0501230009', true)`), /password_invalid/);
+  assert.equal(await tenantCount(), before);
+});
+
+test("two signups racing for one code: exactly one company is created", async () => {
+  const su = await import("../lib/signup");
+  await setup.query("truncate auth_throttle");
+  const before = await tenantCount();
+  const rs = await Promise.all([1, 2, 3].map((i) => su.signup(form({ companyCode: "zeta", phone: `050123010${i}` }), { ip: `10.9.1.${i}` })));
+  assert.equal(rs.filter((r) => r.ok).length, 1);
+  assert.deepEqual(rs.filter((r) => !r.ok).map((r) => !r.ok && [r.status, r.field]), [[409, "companyCode"], [409, "companyCode"]]);
+  assert.equal(await tenantCount(), before + 1);
+});
+
+test("the runtime role creates companies only through signup_tenant (SECURITY DEFINER, fixed search_path, no PUBLIC)", async () => {
+  await assert.rejects(db.unbound.query(`select create_tenant('eta', 'E')`), { code: "42501" });
+  await assert.rejects(db.unbound.query(`insert into tenants (slug, name) values ('eta', 'E')`), { code: "42501" });
+  const f = (await setup.query(`select p.prosecdef, p.proconfig, has_function_privilege('elevator_app', p.oid, 'execute') as app,
+      exists (select 1 from aclexplode(p.proacl) a where a.grantee = 0) as public_exec from pg_proc p where p.proname = 'signup_tenant'`)).rows[0];
+  assert.deepEqual([f.prosecdef, f.proconfig, f.app, f.public_exec], [true, ["search_path=public, pg_temp"], true, false]);
+});
+
+test("rate limits: 3 signups per IP per day, 3 per phone per 30 days, 30 per hour overall; slug checks 60 per 15 min per IP", async () => {
+  const su = await import("../lib/signup");
+  await setup.query("truncate auth_throttle");
+  const now = new Date();
+  for (let i = 1; i <= 3; i++) assert.ok((await su.signup(form({ companyCode: `ip-co-${i}`, phone: `05012302${i}0` }), { ip: "10.9.2.1", now })).ok);
+  const ipBlocked = await su.signup(form({ companyCode: "ip-co-4", phone: "0501230240" }), { ip: "10.9.2.1", now });
+  assert.equal(!ipBlocked.ok && ipBlocked.status, 429);
+  for (let i = 1; i <= 3; i++) assert.ok((await su.signup(form({ companyCode: `ph-co-${i}`, phone: "0501239999" }), { ip: `10.9.3.${i}`, now })).ok);
+  assert.equal((r => !r.ok && r.status)(await su.signup(form({ companyCode: "ph-co-4", phone: "+966501239999" }), { ip: "10.9.3.9", now })), 429, "same phone, any format, any IP");
+  assert.equal(await tenants.tenantBySlug("ph-co-4"), null);
+
+  await setup.query(`insert into auth_throttle (key, failures, window_started_at, last_failure_at, blocked_until) values ($1, 30, $2, $2, $3)
+     on conflict (key) do update set failures = 30, blocked_until = excluded.blocked_until`,
+    [su.signupKey.global, now, new Date(now.getTime() + 60_000)]);
+  assert.equal((r => !r.ok && r.status)(await su.signup(form({ companyCode: "gl-co", phone: "0501238888" }), { ip: "10.9.4.1", now })), 429, "global circuit breaker");
+
+  for (let i = 0; i < 60; i++) assert.notEqual((await su.slugAvailability(`free-${i}`, "10.9.5.1", now)).ok === false && "throttled", "throttled");
+  const r = await su.slugAvailability("free-x", "10.9.5.1", now);
+  assert.equal(!r.ok && r.reason, "throttled");
+  assert.equal((await su.slugAvailability("free-x", "10.9.5.2", now)).ok, true, "other IPs are not affected");
+});
+
+test("signup is off unless SIGNUP_ENABLED=true", async () => {
+  const su = await import("../lib/signup");
+  const old = process.env.SIGNUP_ENABLED;
+  try {
+    for (const v of [undefined, "", "1", "yes", "TRUE"]) { if (v === undefined) delete process.env.SIGNUP_ENABLED; else process.env.SIGNUP_ENABLED = v; assert.equal(su.signupEnabled(), false, String(v)); }
+    process.env.SIGNUP_ENABLED = "true";
+    assert.equal(su.signupEnabled(), true);
+  } finally { if (old === undefined) delete process.env.SIGNUP_ENABLED; else process.env.SIGNUP_ENABLED = old; }
+});

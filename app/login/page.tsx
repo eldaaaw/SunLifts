@@ -7,6 +7,8 @@ import { companyBrand } from "@/lib/company";
 import { cookies } from "next/headers";
 import { COMPANY_COOKIE, normalizeCompanyCode } from "@/lib/company-code";
 import { soleTenantId } from "@/lib/tenants";
+import { signupEnabled } from "@/lib/signup";
+import Link from "next/link";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "تسجيل الدخول" };
@@ -38,6 +40,11 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
             أدخل بيانات حسابك للمتابعة.
           </p>
           <LoginForm next={next} companyCode={companyCode} askCompany={askCompany} />
+          {signupEnabled() && (
+            <p className="mt-8 text-center text-sm text-muted-foreground">
+              منشأة جديدة؟ <Link href="/signup" className="font-medium text-primary underline-offset-4 hover:underline">أنشئ حساب منشأتك</Link>
+            </p>
+          )}
         </section>
       </div>
       <footer className="pb-7 text-center type-footnote">

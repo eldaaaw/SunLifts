@@ -253,6 +253,7 @@ alter table documents alter column root_id set not null,
 
 ## قبل الإنتاج
 
+- نشر SaaS فقط: `SIGNUP_ENABLED=true` يفتح `/signup` (منشأة جديدة ومالكها، حدود لكل عنوان وجوال وإجمالي، وحقل فخ)، و`SIGNUP_TERMS_URL` رابط الشروط وسياسة الخصوصية في الموافقة. مغلق افتراضياً ولا يُضبط في التثبيت المحلي.
 - أنشئ المنشأة ومديرها الأول بدور الإدارة: `ADMIN_DATABASE_URL=… npx tsx scripts/create-tenant.ts --slug <الرمز> --name <الاسم> --admin <المستخدم> [--phone 05…]` وكلمة المرور عبر الإدخال القياسي (السيرفر المحلي: `deploy/local/create-tenant.sh`)، ثم تُدار الحسابات والأدوار من صفحة «الإدارة». التطبيق يتصل بدور التشغيل `elevator_app` (لا مشرف ولا BYPASSRLS؛ يرفض غيره). اضبط أسرار التوقيع الثلاثة `SESSION_SECRET` (كوكي الجلسة) و`RENDER_SECRET` (توليد PDF داخل السيرفر) و`LINK_SECRET` (روابط المشاركة)، انظر `deploy/local/env.example` و`lib/secrets.ts` (السيرفر المحلي يولّدها في `install.sh`/`update.sh`). بدونها يفشل `/api/health` ويرفض النظام الدخول وتوليد PDF في الإنتاج.
 - شغّل الإنتاج بـ `npm start` (أي `node server.mjs`)، لا `next start`: Next لا يعرف عنوان العميل الحقيقي ويقبل `X-Forwarded-For` كما يرسله العميل،
   و`server.mjs` يحدده من الاتصال نفسه (`lib/client-ip-core.mjs`). `/api/health` يفشل في الإنتاج بدونه. خلف وسيط عكسي أو موازن حمل ضع عنوانه

@@ -33,6 +33,7 @@ Conventions used below:
 | 4A.4 | Login = company code + username or Saudi mobile + password; per-company account buckets; `users.phone` normalized + unique per company; `scripts/create-tenant.ts` replaces the `BASIC_AUTH_*` bootstrap | 004 |
 | 4B.1 | Suspension takes effect on the next request: `session_tenant`/`tenant_status` (SECURITY DEFINER), `TenantSuspendedError` → 403 in APIs and `/suspended` in pages, share links 404, TV code refused + live stream closed on heartbeat, public logos active-only; `scripts/tenant-status.ts` / `deploy/local/tenant-status.sh` | 005 |
 | 4B.2 | Staff hardening: only admins manage roles and admin accounts (a `users.manage` holder can no longer grant the admin role, reset/suspend/delete an admin, or raise their own role's permissions); `users.must_change_password` after an admin sets a password, pages redirect to `/change-password`; unlock-login action; phone and temporary-password badge in the user list | 006 |
+| 4B.3 | Self-serve signup behind `SIGNUP_ENABLED=true` (off by default, never on the local install): `/signup`, `GET /api/signup/slug`, `POST /api/signup`; `reserved_slugs()` (TS twin + parity test); atomic `signup_tenant` (the runtime role's only way to create a company); IP 3/day, phone 3/30 days, global 30/hour, slug check 60/15 min per IP; honeypot; `tenants.terms_accepted_at`; owner signed in on success | 007 |
 
 Test suites (15): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff.
 
