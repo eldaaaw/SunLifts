@@ -12,7 +12,7 @@ const TV = ["/tv/board", "/api/tv/board", "/api/tv/events"];
 // ملفات الهوية العامة: الشعاران والأيقونة (lib/brand-slots.ts، public) والرمز المحايد.
 // الورق الرسمي والتوقيعان والختم ليست هنا: تحتاج جلسة أو المفتاح الداخلي.
 // التسجيل الذاتي عام (يرد 404 بنفسه ما لم يُفعَّل SIGNUP_ENABLED)
-const PUBLIC = ["/login", "/api/auth/login", "/api/health", "/favicon.ico", "/app-icon.png", "/signup", "/api/signup", "/api/signup/slug",
+const PUBLIC = ["/login", "/api/auth/login", "/api/health", "/favicon.ico", "/app-icon.png", "/signup", "/api/signup", "/api/signup/slug", "/forgot", "/api/auth/forgot", "/api/auth/reset",
   "/api/brand/logo", "/api/brand/logo_header", "/api/brand/icon"];
 
 export async function middleware(req: NextRequest) {

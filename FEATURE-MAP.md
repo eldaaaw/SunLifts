@@ -35,8 +35,9 @@ Conventions used below:
 | 4B.2 | Staff hardening: only admins manage roles and admin accounts (a `users.manage` holder can no longer grant the admin role, reset/suspend/delete an admin, or raise their own role's permissions); `users.must_change_password` after an admin sets a password, pages redirect to `/change-password`; unlock-login action; phone and temporary-password badge in the user list | 006 |
 | 4B.3 | Self-serve signup behind `SIGNUP_ENABLED=true` (off by default, never on the local install): `/signup`, `GET /api/signup/slug`, `POST /api/signup`; `reserved_slugs()` (TS twin + parity test); atomic `signup_tenant` (the runtime role's only way to create a company); IP 3/day, phone 3/30 days, global 30/hour, slug check 60/15 min per IP; honeypot; `tenants.terms_accepted_at`; owner signed in on success | 007 |
 | 4B.4 | First-run onboarding for company admins: `/onboarding` checklist (company details, bank, logo, staff, share the `/login?c=<code>` link) computed from existing data (`identityGaps`, `bankGaps`, `brandStatus`, active users); dismissible progress card on the dashboard; signup lands on `/onboarding` | — |
+| 4B.5 | Recovery: `lib/notify.ts` (`NOTIFY_DRIVER`; dev-only `log` driver, refused in production; no driver = no recovery), `verification_codes` (HMAC'd 6-digit codes, 10 min, 5 attempts, single use, global like `sessions`), `/forgot` with a uniform reply, reset ends every session and clears the login lock and temporary flag; owner phone verification (`tenants.verified_at` via `mark_tenant_verified()`) with a banner for self-signed-up companies | 008 |
 
-Test suites (15): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff.
+Test suites (16): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff, recovery.
 
 ---
 

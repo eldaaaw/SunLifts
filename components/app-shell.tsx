@@ -7,6 +7,7 @@ import { tvToken } from "@/lib/tv-board";
 import { todayRiyadh } from "@/lib/dates";
 import { companyBrand, companyStatus } from "@/lib/company";
 import { gapsText } from "@/lib/company-identity";
+import { needsPhoneVerification } from "@/lib/recovery";
 import { DesktopAccountMenu } from "./account-actions";
 import { AppNavigation, DesktopTopNavigation, NavigationSectionProvider, type ActiveSection, type NavigationGroup, type NavigationItem } from "./app-navigation";
 import Image from "next/image";
@@ -71,6 +72,8 @@ export async function AppShell({ active, children, bare = false }: { active?: Ac
   const brand = await companyBrand();
   // تنبيه المدير حتى تكتمل «بيانات المنشأة» (التثبيت الجديد، أو بيانات البنك بعد ترحيل 061)
   const setup = me?.isAdmin ? await companyStatus().catch(() => null) : null;
+  // منشأة سُجّلت ذاتياً ولم يُوثَّق جوال مالكها بعد (يظهر فقط حين تتوفر قناة إرسال، lib/recovery.ts)
+  const verify = me?.isAdmin ? await needsPhoneVerification().catch(() => false) : false;
   const groups: NavigationGroup[] = GROUPS
     .map((g) => ({ key: g.key, label: g.label, items: g.items.filter((n) => canAny(me, n.perms))
       .map((n) => strip(n.key === "tv" && tv ? { ...n, href: `/tv/board?k=${tv}` } : n.key === "tv" ? { ...n, newTab: false } : n)) }))
@@ -123,6 +126,14 @@ export async function AppShell({ active, children, bare = false }: { active?: Ac
                 <span className="font-semibold">{setup.identity.length > 0 ? "أكمل بيانات المنشأة قبل اعتماد العقود والعروض وإصدار الخطابات الرسمية." : "أضف بيانات البنك لإصدار خطابات المطالبة المالية."}</span>
                 <span className="text-amber-900/80">الناقص: {gapsText([...setup.identity, ...setup.bank])}</span>
                 <Link href="/admin#company" className="font-semibold text-primary underline-offset-4 hover:underline">بيانات المنشأة</Link>
+              </div>
+            </div>
+          )}
+          {verify && (
+            <div role="status" className="border-b border-sky-200 bg-sky-50 px-4 py-2.5 text-sm text-sky-950 md:px-6">
+              <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-semibold">وثّق جوال المنشأة لتأمين استعادة الحساب.</span>
+                <Link href="/account#verify" className="font-semibold text-primary underline-offset-4 hover:underline">توثيق الجوال</Link>
               </div>
             </div>
           )}

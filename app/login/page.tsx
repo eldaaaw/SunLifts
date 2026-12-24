@@ -40,6 +40,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
             أدخل بيانات حسابك للمتابعة.
           </p>
           <LoginForm next={next} companyCode={companyCode} askCompany={askCompany} />
+          <p className="mt-6 text-center text-sm"><Link href="/forgot" className="font-medium text-primary underline-offset-4 hover:underline">نسيت كلمة المرور؟</Link></p>
           {signupEnabled() && (
             <p className="mt-8 text-center text-sm text-muted-foreground">
               منشأة جديدة؟ <Link href="/signup" className="font-medium text-primary underline-offset-4 hover:underline">أنشئ حساب منشأتك</Link>

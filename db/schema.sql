@@ -1944,7 +1944,7 @@ declare t text; d uuid := (select id from tenants where slug = 'default');
 begin
   for t in select c.relname from pg_class c
             where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-              and c.relname not in ('tenants', 'auth_throttle', 'data_migrations', 'sessions')
+              and c.relname not in ('tenants', 'auth_throttle', 'data_migrations', 'sessions', 'verification_codes')
             order by c.relname loop
     execute format('alter table %I add column if not exists tenant_id uuid', t);
     execute format('update %I set tenant_id = $1 where tenant_id is null', t) using d;
@@ -2274,7 +2274,7 @@ begin
   for t in select c.relname from pg_class c
             where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
               and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped)
-              and c.relname not in ('sessions', 'tv_links')
+              and c.relname not in ('sessions', 'tv_links', 'verification_codes')
             order by c.relname loop
     execute format('alter table %I force row level security', t);
   end loop;
@@ -2363,3 +2363,30 @@ begin
 end $$;
 revoke all on function signup_tenant(text, text, text, text, text, text, boolean) from public;
 grant execute on function signup_tenant(text, text, text, text, text, text, boolean) to elevator_app;
+
+-- استعادة كلمة المرور وتوثيق الجوال (نفس ترحيل 008_recovery)
+alter table tenants add column if not exists verified_at timestamptz;
+
+create table if not exists verification_codes (
+  id         uuid primary key default gen_random_uuid(),
+  tenant_id  uuid not null,
+  user_id    uuid not null,
+  purpose    text not null check (purpose in ('password_reset', 'phone_verify')),
+  code_hash  text not null,
+  attempts   integer not null default 0,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  used_at    timestamptz,
+  constraint verification_codes_tenant_fk foreign key (tenant_id) references tenants (id) on delete cascade,
+  constraint verification_codes_user_fk foreign key (tenant_id, user_id) references users (tenant_id, id) on delete cascade
+);
+create index if not exists verification_codes_user_idx on verification_codes (tenant_id, user_id, purpose, created_at desc);
+alter table verification_codes disable row level security;
+grant select, insert, update, delete on verification_codes to elevator_app;
+
+create or replace function mark_tenant_verified() returns void
+  language sql volatile security definer set search_path = public, pg_temp as $$
+  update tenants set verified_at = coalesce(verified_at, now()) where id = current_tenant_id()
+$$;
+revoke all on function mark_tenant_verified() from public;
+grant execute on function mark_tenant_verified() to elevator_app;

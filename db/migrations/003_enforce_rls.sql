@@ -5,7 +5,8 @@
 --    (APP_DB_PASSWORD في .env)، ولا تُكتب كلمة مرور في ترحيل. lib/db.ts يرفض العمل إن كان الدور المتصل يتجاوز RLS.
 --  - FORCE ROW LEVEL SECURITY على كل جداول المستأجرين: حتى المالك (غير المشرف) لا يتجاوز السياسات. يُستثنى tenants وtv_links:
 --    تقرؤهما دوال البحث SECURITY DEFINER (بصلاحية المالك) قبل معرفة المستأجر، ودور التشغيل خاضع لسياستهما على كل حال.
---  - sessions وauth_throttle جدولان عامان (يُقرآن قبل معرفة المستأجر): بلا RLS، ودور التشغيل يملك القراءة والكتابة فيهما.
+--  - sessions وauth_throttle (ومن الخطوة 4B.5 verification_codes) جداول عامة تُقرأ قبل معرفة المستأجر: بلا RLS، ودور التشغيل
+--    يملك القراءة والكتابة فيها.
 --  - insert_tenant_id() صارم: إدراج بلا مستأجر مربوط خطأ (لا رجوع إلى «default»).
 -- =====================================================================
 do $$
@@ -46,7 +47,7 @@ begin
   for t in select c.relname from pg_class c
             where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
               and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped)
-              and c.relname not in ('sessions', 'tv_links')
+              and c.relname not in ('sessions', 'tv_links', 'verification_codes')
             order by c.relname loop
     execute format('alter table %I force row level security', t);
   end loop;

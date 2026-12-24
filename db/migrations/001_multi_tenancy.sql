@@ -2,7 +2,8 @@
 -- 001: تعدد المستأجرين (Phase 4A، الخطوة 1: البنية). آمن لو أُعيد.
 --  - tenants: كل منشأة مستأجر. كل جدول بيانات يحمل tenant_id (افتراضيه insert_tenant_id())، وسياسة RLS
 --    tenant_isolation: tenant_id = current_tenant_id() (من app.tenant_id المضبوط لكل معاملة؛ بلا ضبط = لا صفوف).
---  - الجداول العامة (بلا tenant_id): tenants، auth_throttle، data_migrations، sessions.
+--  - الجداول العامة: tenants، auth_throttle، data_migrations (بلا tenant_id)، وsessions وverification_codes (تُقرأ قبل معرفة
+--    المستأجر فلا RLS عليها، وتحمل tenant_id بمفتاح مركّب إلى المستخدم).
 --  - انتقالي (الخطوتان 1 و2): insert_tenant_id() يرجع إلى المستأجر «default» إن لم يُضبط سياق، والتطبيق يتصل بالمالك
 --    (RLS غير مُلزِم له). الخطوة 3 تجعله صارماً وتفرض RLS (FORCE) على دور تشغيل بلا تجاوز.
 --  - التفرّد لكل مستأجر: أسماء المستخدمين والأدوار وأرقام الوثائق والمصاعد والبلاغات والمطالبات والعهد والخيارات والوحدات
@@ -63,7 +64,7 @@ declare t text; d uuid := (select id from tenants where slug = 'default');
 begin
   for t in select c.relname from pg_class c
             where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-              and c.relname not in ('tenants', 'auth_throttle', 'data_migrations', 'sessions')
+              and c.relname not in ('tenants', 'auth_throttle', 'data_migrations', 'sessions', 'verification_codes')
             order by c.relname loop
     execute format('alter table %I add column if not exists tenant_id uuid', t);
     execute format('update %I set tenant_id = $1 where tenant_id is null', t) using d;

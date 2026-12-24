@@ -29,6 +29,16 @@ async function auditBlocks(who: { id?: string; username?: string }, action: stri
     await audit(who, action, target, `${ipText(ip)} bucket=${bucketKind(r.key)} failures=${r.failures} until=${r.blockedUntil.toISOString()}`);
 }
 
+export type Account = { id: string; username: string; password_hash: string; active: boolean; phone: string };
+/** الحساب في المنشأة المربوطة باسم المستخدم أو بجواله (أي صيغة سعودية). الاسم يغلب إن تشابها. للدخول والاستعادة معاً */
+export async function findAccount(identifier: string): Promise<Account | undefined> {
+  const id = identifier.trim();
+  return (await db.query<Account>(
+    `select id, username, password_hash, active, phone from users
+      where lower(username) = lower($1) or ($2::text is not null and phone = $2)
+      order by (lower(username) = lower($1)) desc limit 1`, [id, saudiMobile(id)])).rows[0];
+}
+
 /**
  * محاولة دخول كاملة في المنشأة المربوطة (withTenant)، بلا اعتماد على الطلب (يستدعيها loginToCompany، وتُختبر وحدها):
  *  0) المعرّف: اسم المستخدم، أو جوال سعودي بأي صيغة (05… 5… 9665… +9665…). مطابقة الاسم أولاً إن تشابها.
@@ -44,10 +54,7 @@ export async function attemptLogin(input: {
   const identifier = input.identifier.trim();
   const tenantId = await requireTenantId();
   const phone = saudiMobile(identifier);
-  const u = (await db.query<{ id: string; username: string; password_hash: string; active: boolean }>(
-    `select id, username, password_hash, active from users
-      where lower(username) = lower($1) or ($2::text is not null and phone = $2)
-      order by (lower(username) = lower($1)) desc limit 1`, [identifier, phone])).rows[0];
+  const u = await findAccount(identifier);
 
   // دلو الحساب: اسم المستخدم الموجود (فالاسم والجوال دلو واحد)، وإلا ما كُتب بصيغته الموحدة
   const subject = u ? u.username : (phone ?? normalizeUsername(identifier));

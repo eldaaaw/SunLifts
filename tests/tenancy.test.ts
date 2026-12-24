@@ -11,7 +11,9 @@ if (!url || !/^elevator_tenancy_test_[a-z0-9_]+$/.test(new URL(url).pathname.sli
 const pool = new Pool({ connectionString: url, max: 4 });
 pool.on("connect", (c) => { c.on("notice", () => {}); });
 const q = (sql: string, p: unknown[] = []) => pool.query(sql, p);
-const GLOBAL = ["auth_throttle", "data_migrations", "sessions", "tenants"];
+const GLOBAL = ["auth_throttle", "data_migrations", "sessions", "tenants", "verification_codes"];
+// global (read before the tenant is known, no RLS) but each row records its tenant, tied to the user by a composite FK
+const TENANT_TAGGED = ["sessions", "verification_codes"];
 // A non-owner role without BYPASSRLS: what the runtime role will be from Phase 4A step 3. The owner bypasses RLS.
 const ROLE = "elevator_rls_test";
 let A: string, B: string, DEF: string;
@@ -54,7 +56,7 @@ const ownerIn = async (tenant: string, sql: string, p: unknown[] = []) => {
   } catch (e) { await c.query("rollback"); throw e; } finally { c.release(); }
 };
 
-test("every data table carries tenant_id (not null, FK, index) and the isolation policy; only the 4 global tables do not", async () => {
+test("every data table carries tenant_id (not null, FK, index) and the isolation policy; only the global tables do not", async () => {
   const tables = (await q(`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' order by 1`)).rows.map((r) => r.relname as string);
   const missing: string[] = [];
   for (const t of tables.filter((x) => !GLOBAL.includes(x))) {
@@ -64,10 +66,12 @@ test("every data table carries tenant_id (not null, FK, index) and the isolation
     if (!col || col.is_nullable !== "NO" || !/insert_tenant_id\(\)/.test(col.column_default ?? "") || !pol || !/current_tenant_id\(\)/.test(pol.qual) || !fk) missing.push(t);
   }
   assert.deepEqual(missing, []);
-  for (const t of GLOBAL.filter((x) => x !== "sessions")) assert.equal((await q(`select 1 from information_schema.columns where table_name = $1 and column_name = 'tenant_id'`, [t])).rowCount, 0, t);
-  // sessions is global (read before the tenant is known) but records its tenant, tied to the user by a composite FK
-  assert.equal((await q(`select is_nullable from information_schema.columns where table_name = 'sessions' and column_name = 'tenant_id'`)).rows[0].is_nullable, "NO");
-  assert.equal((await q(`select 1 from pg_policies where tablename = 'sessions'`)).rowCount, 0);
+  for (const t of GLOBAL.filter((x) => !TENANT_TAGGED.includes(x))) assert.equal((await q(`select 1 from information_schema.columns where table_name = $1 and column_name = 'tenant_id'`, [t])).rowCount, 0, t);
+  for (const t of TENANT_TAGGED) {
+    assert.equal((await q(`select is_nullable from information_schema.columns where table_name = $1 and column_name = 'tenant_id'`, [t])).rows[0].is_nullable, "NO", t);
+    assert.equal((await q(`select 1 from pg_policies where tablename = $1`, [t])).rowCount, 0, t);
+    assert.equal((await q(`select relrowsecurity from pg_class where oid = $1::regclass`, [t])).rows[0].relrowsecurity, false, t);
+  }
   const views = (await q(`select relname, reloptions from pg_class where relnamespace = 'public'::regnamespace and relkind = 'v' order by 1`)).rows;
   assert.ok(views.length >= 3 && views.every((v) => (v.reloptions ?? []).includes("security_invoker=true")), "views run as the caller");
 });
@@ -197,7 +201,7 @@ test("the runtime role elevator_app: no superuser, no BYPASSRLS, owns nothing; F
   const notForced = (await q(`select c.relname from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
                                  and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'tenant_id')
                                  and not c.relforcerowsecurity order by 1`)).rows.map((x) => x.relname);
-  assert.deepEqual(notForced, ["sessions", "tv_links"], "only the global sessions table and tv_links (read by the TV-code lookup as owner) are not forced");
+  assert.deepEqual(notForced, ["sessions", "tv_links", "verification_codes"], "only the global sessions / verification_codes tables and tv_links (read by the TV-code lookup as owner) are not forced");
 });
 
 test("strict inserts: without a bound tenant, inserting tenant data fails instead of landing in a default tenant", async () => {
