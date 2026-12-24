@@ -1,4 +1,4 @@
-import { pool, withTx, type Queryable } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { toDateStr } from "./dates";
 import { balanceOf } from "./balances";
@@ -8,7 +8,7 @@ const iso = (d: unknown) => (d ? new Date(d as string).toISOString() : null);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** غياب الصف = القيم الافتراضية (معدّ، بلا عقد مرتبط). حالة الدفع والرصيد محسوبان من السجل المالي (quote_balances، ترحيل 058) */
-export async function getQuoteTracking(rootId: string, q: Queryable = pool): Promise<QuoteTracking> {
+export async function getQuoteTracking(rootId: string, q: Queryable = db): Promise<QuoteTracking> {
   const [{ rows }, bal] = await Promise.all([
     q.query(`select status, note, contract_root_id, status_changed_at, executed_at from quote_tracking where root_id = $1`, [rootId]),
     q.query(`select * from quote_balances where root_id = $1`, [rootId]),
@@ -65,7 +65,7 @@ export type LinkedQuote = { rootId: string; docId: string; serial: string | null
 
 /** عروض الأسعار المرتبطة بعقد (النسخة الحالية لكل عرض) */
 export async function linkedQuotes(contractRootId: string): Promise<LinkedQuote[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `with agg as (
        select root_id, max(revision) as max_rev, max(revision) filter (where status = 'confirmed') as official_rev
          from documents where doc_type = 'quote' group by root_id)
@@ -90,7 +90,7 @@ export type ContractOption = { rootId: string; docId: string; serial: string | n
 
 /** عقود عميل معيّن (للربط): النسخة الحالية لكل عقد، غير الملغاة أولاً */
 export async function contractsOfClient(clientId: string): Promise<ContractOption[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `with agg as (
        select root_id, max(revision) as max_rev, max(revision) filter (where status = 'confirmed') as official_rev
          from documents where doc_type = 'contract' group by root_id)
@@ -107,7 +107,7 @@ export async function contractsOfClient(clientId: string): Promise<ContractOptio
 
 /** العقد المرتبط بعرض: رقمه الحالي ومعرّف نسخته الحالية (لعرض الرابط) */
 export async function getLinkedContract(contractRootId: string): Promise<{ docId: string; serial: string | null; clientName: string } | null> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select sd.id as doc_id, sd.serial_number, cl.name as client_name
        from documents sd join clients cl on cl.id = sd.client_id
       where sd.root_id = $1 and sd.doc_type = 'contract'

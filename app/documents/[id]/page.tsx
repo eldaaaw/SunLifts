@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { partyOptions } from "@/lib/accounts";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { loadDocument, renewalLinks } from "@/lib/documents";
 import { getRevisions } from "@/lib/archive";
 import { getCommission, listAgents } from "@/lib/agents";
@@ -58,7 +58,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function DocumentPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ part?: string; elevator?: string }> }) {
   const { id } = await params;
   const { part: partParam, elevator: elevatorParam } = await searchParams;
-  const [data, revs, rootQ] = await Promise.all([loadDocument(id), getRevisions(id), pool.query(`select root_id, subtotal, total, confirmed_at from documents where id = $1`, [id])]);
+  const [data, revs, rootQ] = await Promise.all([loadDocument(id), getRevisions(id), db.query(`select root_id, subtotal, total, confirmed_at from documents where id = $1`, [id])]);
   if (!data) notFound();
   const me = await pageGuard(docPerm(data.docType, "view"));
   const canEdit = can(me, docPerm(data.docType, "edit")), canCost = can(me, "costs.view");
@@ -86,7 +86,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
 
   // إرسال واتساب: مندوب العقد (للعقود)، وقائمة المناديب لعروض الأسعار لمن يملك صلاحية المناديب
   const shareAgent = data.status === "confirmed" && isContract
-    ? (await pool.query(`select a.name from commissions cm join agents a on a.id = cm.agent_id where cm.root_id = $1`, [rootId])).rows[0]?.name as string | undefined
+    ? (await db.query(`select a.name from commissions cm join agents a on a.id = cm.agent_id where cm.root_id = $1`, [rootId])).rows[0]?.name as string | undefined
     : undefined;
   const shareAgents = data.status === "confirmed" && isQuote && canAgents ? (await listAgents(false)).map((a) => ({ id: a.id, name: a.name })) : undefined;
 
@@ -239,7 +239,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   // تحويل المطالبة إلى شخص، و«استلمها شخص» عند التحصيل: لمن يسجّل حركات الحسابات الجارية
   const accountsCtx = ledger && can(me, "accounts.create") ? {
     parties: (await partyOptions()).map((p) => ({ id: p.id, name: p.name })),
-    clientPartyId: data.client.id ? ((await pool.query(`select party_id from clients where id = $1`, [data.client.id])).rows[0]?.party_id ?? null) as string | null : null,
+    clientPartyId: data.client.id ? ((await db.query(`select party_id from clients where id = $1`, [data.client.id])).rows[0]?.party_id ?? null) as string | null : null,
   } : null;
   const ledgerSection = ledger && <FinancialLedgerPanel rootId={rootId} ledger={ledger} today={todayRiyadh()} canManage={canPay} canEdit={can(me, "payments.edit")} canDelete={can(me, "payments.delete")} accounts={accountsCtx} />;
   const costsSection = canCosts && (
@@ -290,7 +290,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   const quickEdit = isContract && data.status !== "superseded";
   const quickName = quickEdit && canEdit, quickState = quickEdit && canCancel;
   // منشئ الوثيقة: الحساب الذي أنشأ أول نسخة (المراجعات تحتفظ به). يظهر داخل النظام فقط
-  const creatorRow = (await pool.query(
+  const creatorRow = (await db.query(
     `select coalesce(nullif(u.display_name, ''), u.username) as name, to_char(d.created_at at time zone 'Asia/Riyadh', 'YYYY-MM-DD') as at
        from documents d join users u on u.id = d.created_by where d.id = $1`, [rootId])).rows[0] as { name: string; at: string } | undefined;
   const headerProps = {

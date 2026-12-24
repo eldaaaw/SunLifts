@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { pool } from "@/lib/db";
+import { db, requireTenantId } from "@/lib/db";
 import { loadDocument } from "@/lib/documents";
 import { audit, requireDoc } from "@/lib/auth";
 import { signShare, SHARE_DAYS } from "@/lib/share";
@@ -33,7 +33,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const isContract = doc.docType === "contract";
     const kind = isContract ? "عقد الصيانة" : "عرض السعر";
-    const { token, expiresAt } = signShare(id);
+    const { token, expiresAt } = signShare(await requireTenantId(), id);
     const url = `${baseUrl(req)}/s/${token}`;
     const expires = `الرابط صالح لمدة ${SHARE_DAYS} أيام.`;
     let name = doc.client.name, phone = doc.client.phone as string | undefined, text: string;
@@ -45,12 +45,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     } else {
       let ag: { id: string; name: string; phone: string | null } | undefined;
       if (isContract) {
-        const root = (await pool.query(`select root_id from documents where id=$1`, [id])).rows[0].root_id;
-        ag = (await pool.query(`select a.id, a.name, a.phone from commissions cm join agents a on a.id = cm.agent_id where cm.root_id=$1`, [root])).rows[0];
+        const root = (await db.query(`select root_id from documents where id=$1`, [id])).rows[0].root_id;
+        ag = (await db.query(`select a.id, a.name, a.phone from commissions cm join agents a on a.id = cm.agent_id where cm.root_id=$1`, [root])).rows[0];
         if (!ag) throw new HttpError(409, "لا يوجد مندوب مرتبط بهذا العقد");
       } else {
         if (!agentId) throw new HttpError(400, "اختر المندوب");
-        ag = (await pool.query(`select id, name, phone from agents where id=$1`, [agentId])).rows[0];
+        ag = (await db.query(`select id, name, phone from agents where id=$1`, [agentId])).rows[0];
         if (!ag) throw new HttpError(404, "المندوب غير موجود");
       }
       name = ag.name; phone = ag.phone ?? undefined;

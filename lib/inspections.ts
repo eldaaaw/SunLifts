@@ -1,4 +1,4 @@
-import { pool, withTx, type Queryable } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { isPhotoFile } from "./upload-check";
 import { storage } from "./storage";
 import { afterCommitSweep, claimStored, discardStored, storeNew } from "./storage-gc";
@@ -65,7 +65,7 @@ export async function saveExecution(id: string, input: InspectionExecution, insp
   }));
   // رابط الموقع عمود مستقل ولا يتغير إلا إن أُرسل، وعدد المصاعد الفارغ يُحذف من البيانات بدل أن تبقى قيمته القديمة
   const { mapUrl, ...data } = input;
-  const r = await pool.query(
+  const r = await db.query(
     `update inspections set data = (data - 'elevatorsCount') || $2::jsonb, map_url = coalesce($5, map_url),
             status = case when $3 and status = 'scheduled' then 'done' else status end,
             inspector = coalesce(nullif(btrim(inspector), ''), $4), updated_at = now()
@@ -77,20 +77,20 @@ export async function saveExecution(id: string, input: InspectionExecution, insp
 
 export async function setInspectionStatus(id: string, status: InspectionStatus, reason?: string): Promise<void> {
   if (status === "rejected" && !reason?.trim()) throw new HttpError(400, "سبب الرفض مطلوب");
-  const r = await pool.query(
+  const r = await db.query(
     `update inspections set status=$2, data = case when $2 = 'rejected' then jsonb_set(data, '{rejectReason}', to_jsonb($3::text)) else jsonb_set(data, '{rejectReason}', '""') end, updated_at=now() where id=$1`,
     [id, status, (reason ?? "").trim().slice(0, 500)]);
   if (r.rowCount === 0) throw new HttpError(404, "المعاينة غير موجودة");
 }
 
 export async function rescheduleInspection(id: string, scheduledAt: string): Promise<void> {
-  const r = await pool.query(
+  const r = await db.query(
     `update inspections set scheduled_at = ($2::timestamp at time zone 'Asia/Riyadh'), updated_at = now() where id = $1`, [id, scheduledAt]);
   if (r.rowCount === 0) throw new HttpError(404, "المعاينة غير موجودة");
 }
 
 export async function deleteInspection(id: string): Promise<string | null> {
-  const r = await pool.query(`delete from inspections where id=$1 returning serial`, [id]);
+  const r = await db.query(`delete from inspections where id=$1 returning serial`, [id]);
   if (r.rowCount === 0) throw new HttpError(404, "المعاينة غير موجودة");
   await afterCommitSweep();   // صورها حُذفت بالتسلسل وأُضيفت ملفاتها إلى طابور التنظيف (ترحيل 064)
   return r.rows[0].serial;
@@ -100,7 +100,7 @@ const uuidOk = (s: string) => /^[0-9a-f-]{36}$/i.test(s);
 
 export async function getInspection(id: string): Promise<InspectionFull | null> {
   if (!uuidOk(id)) return null;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.*, ${AT} as at_local, a.name as agent_name,
             cd.id as c_doc, cd.serial_number as c_serial, cd.status as c_status,
             qd.id as q_doc, qd.serial_number as q_serial, qd.status as q_status
@@ -111,7 +111,7 @@ export async function getInspection(id: string): Promise<InspectionFull | null> 
       where i.id = $1`, [id]);
   const r = rows[0];
   if (!r) return null;
-  const photos = (await pool.query(`select id, caption from inspection_photos where inspection_id=$1 order by created_at, id`, [id])).rows.map((x) => ({ id: x.id as string, caption: (x.caption ?? "") as string }));
+  const photos = (await db.query(`select id, caption from inspection_photos where inspection_id=$1 order by created_at, id`, [id])).rows.map((x) => ({ id: x.id as string, caption: (x.caption ?? "") as string }));
   const cl = r.client ?? {};
   return {
     id: r.id, serial: r.serial, status: r.status, clientId: r.client_id ?? "",
@@ -157,15 +157,15 @@ export async function listInspections(f: InspectionFilters): Promise<{ rows: Ins
   }
   const w = where.length ? `where ${where.join(" and ")}` : "";
   const page = Math.max(1, Math.trunc(f.page ?? 1));
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.id, i.serial, i.status, i.client->>'name' as client_name, i.project_location, ${AT} as at_local, i.inspector,
             a.name as agent_name, i.data, i.contract_root_id, (select count(*) from inspection_photos ph where ph.inspection_id = i.id) as photos
        from inspections i left join agents a on a.id = i.agent_id ${w}
       order by i.scheduled_at desc nulls last, i.created_at desc
       limit ${INSPECTIONS_PAGE_SIZE} offset ${(page - 1) * INSPECTIONS_PAGE_SIZE}`, p);
-  const total = Number((await pool.query(`select count(*) n from inspections i ${w}`, p)).rows[0].n);
+  const total = Number((await db.query(`select count(*) n from inspections i ${w}`, p)).rows[0].n);
   const counts = { scheduled: 0, done: 0, accepted: 0, rejected: 0 } as Record<InspectionStatus, number>;
-  for (const r of (await pool.query(`select status, count(*) n from inspections group by status`)).rows) counts[r.status as InspectionStatus] = Number(r.n);
+  for (const r of (await db.query(`select status, count(*) n from inspections group by status`)).rows) counts[r.status as InspectionStatus] = Number(r.n);
   return {
     total, counts,
     rows: rows.map((r) => ({
@@ -178,7 +178,7 @@ export async function listInspections(f: InspectionFilters): Promise<{ rows: Ins
 }
 
 export async function listClientInspections(clientId: string) {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.id, i.serial, i.status, i.project_location, ${AT} as at_local from inspections i where i.client_id=$1 order by i.created_at desc`, [clientId]);
   return rows.map((r) => ({ id: r.id as string, serial: r.serial as string, status: r.status as InspectionStatus, projectLocation: (r.project_location ?? "") as string, scheduledAt: (r.at_local ?? "") as string }));
 }
@@ -190,14 +190,14 @@ export async function addPhoto(inspectionId: string, mime: string, data: Buffer)
   if (!isPhotoFile(mime, data)) throw new HttpError(400, "الملف ليس صورة JPG أو PNG أو WebP صالحة");
   if (data.length > MAX_PHOTO_BYTES) throw new HttpError(400, "حجم الصورة أكبر من 3 ميجابايت");
   // فحص مبدئي قبل الرفع (لا يُرفع ملف لمعاينة غير موجودة أو ممتلئة)، ثم يُعاد الفحص داخل المعاملة بقفل
-  const check = async (q: Pick<typeof pool, "query">, lock: boolean) => {
+  const check = async (q: Pick<Queryable, "query">, lock: boolean) => {
     const ins = await q.query(`select id from inspections where id=$1${lock ? " for update" : ""}`, [inspectionId]);
     if (ins.rowCount === 0) throw new HttpError(404, "المعاينة غير موجودة");
     const n = Number((await q.query(`select count(*) n from inspection_photos where inspection_id=$1`, [inspectionId])).rows[0].n);
     if (n >= MAX_PHOTOS) throw new HttpError(400, `الحد الأقصى ${MAX_PHOTOS} صورة لكل معاينة`);
   };
   if (!uuidOk(inspectionId)) throw new HttpError(404, "المعاينة غير موجودة");
-  await check(pool, false);
+  await check(db, false);
   const f = await storeNew("inspection-photos", mime, data);
   try {
     return await withTx(async (c) => {
@@ -211,14 +211,14 @@ export async function addPhoto(inspectionId: string, mime: string, data: Buffer)
 }
 export async function getPhoto(id: string): Promise<{ mime: string; data: Buffer } | null> {
   if (!uuidOk(id)) return null;
-  const r = (await pool.query(`select mime, storage_key from inspection_photos where id=$1`, [id])).rows[0];
+  const r = (await db.query(`select mime, storage_key from inspection_photos where id=$1`, [id])).rows[0];
   if (!r) return null;
   const f = await storage.get(r.storage_key);
   return f ? { mime: r.mime, data: f.data } : null;
 }
 export async function deletePhoto(id: string): Promise<void> {
   if (!uuidOk(id)) throw new HttpError(404, "الصورة غير موجودة");
-  const r = await pool.query(`delete from inspection_photos where id=$1`, [id]);
+  const r = await db.query(`delete from inspection_photos where id=$1`, [id]);
   if (r.rowCount === 0) throw new HttpError(404, "الصورة غير موجودة");
   await afterCommitSweep();
 }
@@ -234,21 +234,21 @@ export function toPrefill(i: InspectionFull): InspectionPrefill {
 
 /** بعد حفظ عقد/عرض من معاينة: يربطهما بها ويحدّث حالتها (العقد => مقبولة، العرض => مكتملة إن كانت مجدولة) */
 export async function linkInspection(inspectionId: string, docId: string, docType: "contract" | "quote"): Promise<void> {
-  const d = (await pool.query(`select root_id, client_id from documents where id=$1`, [docId])).rows[0];
+  const d = (await db.query(`select root_id, client_id from documents where id=$1`, [docId])).rows[0];
   if (!d) return;
   if (docType === "contract")
-    await pool.query(
+    await db.query(
       `update inspections set contract_root_id=$2, client_id=coalesce(client_id,$3),
               status=case when status in ('scheduled','done') then 'accepted' else status end, updated_at=now() where id=$1`, [inspectionId, d.root_id, d.client_id]);
   else
-    await pool.query(
+    await db.query(
       `update inspections set quote_root_id=$2, client_id=coalesce(client_id,$3),
               status=case when status='scheduled' then 'done' else status end, updated_at=now() where id=$1`, [inspectionId, d.root_id, d.client_id]);
 }
 
 /** معاينات تنبيهية: مجدولة موعدها اليوم أو غداً أو فات */
 export async function inspectionNoticeRows(today: string) {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.id, i.serial, i.client->>'name' as client, i.project_location, i.inspector,
             to_char(i.scheduled_at at time zone 'Asia/Riyadh', 'YYYY-MM-DD') as day, to_char(i.scheduled_at at time zone 'Asia/Riyadh', 'HH24:MI') as hm
        from inspections i where i.status = 'scheduled' and i.scheduled_at is not null order by i.scheduled_at`);
@@ -258,14 +258,14 @@ export async function inspectionNoticeRows(today: string) {
 /* ---------- تعليق الصورة ---------- */
 export async function setPhotoCaption(id: string, caption: string): Promise<void> {
   if (!uuidOk(id)) throw new HttpError(404, "الصورة غير موجودة");
-  const r = await pool.query(`update inspection_photos set caption=$2 where id=$1`, [id, caption.trim().slice(0, 120) || null]);
+  const r = await db.query(`update inspection_photos set caption=$2 where id=$1`, [id, caption.trim().slice(0, 120) || null]);
   if (r.rowCount === 0) throw new HttpError(404, "الصورة غير موجودة");
 }
 
 /* ---------- قالب قائمة الفحص (قابل للتعديل) ---------- */
 const TEMPLATE_KEY = "inspection_checks";
 export async function getCheckItems(): Promise<CheckItem[]> {
-  const r = (await pool.query(`select value from app_settings where key=$1`, [TEMPLATE_KEY])).rows[0];
+  const r = (await db.query(`select value from app_settings where key=$1`, [TEMPLATE_KEY])).rows[0];
   const parsed = r ? templateSchema.safeParse(r.value) : null;
   return parsed?.success ? parsed.data.items.map((i) => ({ id: i.id!, label: i.label })) : DEFAULT_CHECK_ITEMS;
 }
@@ -274,7 +274,7 @@ export async function saveCheckItems(items: { id?: string; label: string }[]): P
   const cur = await getCheckItems();
   const used = new Set<number>([...cur.map((i) => Number(i.id)), ...DEFAULT_CHECK_ITEMS.map((i) => Number(i.id))]);
   const seen = new Set<string>();
-  const stored = (await pool.query(`select value->>'maxId' as m from app_settings where key=$1`, [TEMPLATE_KEY])).rows[0]?.m;
+  const stored = (await db.query(`select value->>'maxId' as m from app_settings where key=$1`, [TEMPLATE_KEY])).rows[0]?.m;
   let next = Math.max(...used, Number(stored) || 0) + 1;
   const out: CheckItem[] = items.map((i) => {
     const id = i.id && !seen.has(i.id) ? i.id : String(next++);
@@ -283,16 +283,16 @@ export async function saveCheckItems(items: { id?: string; label: string }[]): P
   });
   // العدّاد الدائم: أكبر معرّف استُعمل يوماً
   const hi = Math.max(next - 1, ...out.map((i) => Number(i.id)));
-  await pool.query(
+  await db.query(
     `insert into app_settings (key, value, updated_at) values ($1, $2::jsonb, now()) on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now()`,
     [TEMPLATE_KEY, JSON.stringify({ items: out, maxId: hi })]);
   return out;
 }
-export async function resetCheckItems(): Promise<void> { await pool.query(`delete from app_settings where key=$1`, [TEMPLATE_KEY]); }
+export async function resetCheckItems(): Promise<void> { await db.query(`delete from app_settings where key=$1`, [TEMPLATE_KEY]); }
 
 /* ---------- أسماء الموظفين (اقتراحات خانة المعاين) ---------- */
 export async function listStaffNames(): Promise<string[]> {
-  return (await pool.query(`select display_name from users where active order by display_name`)).rows.map((r) => r.display_name as string);
+  return (await db.query(`select display_name from users where active order by display_name`)).rows.map((r) => r.display_name as string);
 }
 
 /** تعارض المواعيد في العرض الأسبوعي: نفس المعاين خلال ساعة */
@@ -300,7 +300,7 @@ export const CONFLICT_MINUTES = 60;
 /* ---------- العرض الأسبوعي ---------- */
 export type WeekItem = { id: string; serial: string; status: InspectionStatus; client: string; location: string; inspector: string; day: string; hm: string; conflict: boolean };
 export async function listWeek(start: string): Promise<WeekItem[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.id, i.serial, i.status, i.client->>'name' as client, i.project_location, i.inspector,
             to_char(i.scheduled_at at time zone 'Asia/Riyadh', 'YYYY-MM-DD') as day, to_char(i.scheduled_at at time zone 'Asia/Riyadh', 'HH24:MI') as hm,
             extract(epoch from i.scheduled_at) as ep
@@ -317,9 +317,9 @@ export async function listWeek(start: string): Promise<WeekItem[]> {
 export type InspectionStats = { month: number; converted: number; today: number; overdue: number; rejected: number; reasons: { reason: string; n: number }[] };
 export async function inspectionStats(today: string): Promise<InspectionStats> {
   const ym = today.slice(0, 7);
-  const q = async (sql: string, p: unknown[] = []) => Number((await pool.query(sql, p)).rows[0].n);
+  const q = async (sql: string, p: unknown[] = []) => Number((await db.query(sql, p)).rows[0].n);
   const inMonth = `to_char(scheduled_at at time zone 'Asia/Riyadh', 'YYYY-MM') = $1`;
-  const reasons = (await pool.query(
+  const reasons = (await db.query(
     `select data->>'rejectReason' as reason, count(*) n from inspections where status='rejected' and coalesce(data->>'rejectReason','') <> '' group by 1 order by n desc, 1 limit 5`)).rows;
   return {
     month: await q(`select count(*) n from inspections where ${inMonth}`, [ym]),

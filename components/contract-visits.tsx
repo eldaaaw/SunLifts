@@ -1,7 +1,7 @@
 import { ChevronLeft } from "lucide-react";
 import { contractVisits } from "@/lib/visits";
 import { VISIT_LABEL, HISTORY_LABEL, type VisitStatus } from "@/lib/visit-types";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { slashDate, todayRiyadh } from "@/lib/dates";
 import { gregorianLabel, hijriLabel, supportDayPhrase } from "@/lib/support-shift";
 
@@ -24,7 +24,7 @@ export async function ContractVisits({ rootId }: { rootId: string }) {
   const upcoming = scheduled.filter((v) => v !== pinned);
   const done = visits.filter((v) => v.status !== "scheduled");
   const history = (
-    await pool.query<{ id: string; action: string; actor_name: string; at: Date; visit_id: string; date: string; old_date: string | null; reason: string }>(
+    await db.query<{ id: string; action: string; actor_name: string; at: Date; visit_id: string; date: string; old_date: string | null; reason: string }>(
       `select h.id::text,h.action,h.actor_name,h.at,h.visit_id,
     h.after_data->>'scheduled_date' as date,h.before_data->>'scheduled_date' as old_date,h.after_data->>'incomplete_reason' as reason
     from visit_history h join monthly_visits v on v.id=h.visit_id where v.contract_root_id=$1 order by h.id desc limit 100`,

@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import type { TicketClient, TicketElevator } from "./tickets";
 import { BUILDING_DISPLAY, elevatorLabel } from "./assets";
 
@@ -8,7 +8,7 @@ import { BUILDING_DISPLAY, elevatorLabel } from "./assets";
  * مؤقتة بعدده المكتوب (معرّفها «root:n»، تُحفظ في البلاغ بعقده دون مصعد) إلى أن تُختار مصاعده.
  */
 export async function listTicketClients(): Promise<TicketClient[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select c.id, c.name, c.phone, c.address,
             coalesce(json_agg(json_build_object('root', d.root_id, 'serial', d.serial_number, 'location', d.project_location, 'count', d.meta->>'elevatorsCount')
                      order by d.issue_date desc) filter (where d.root_id is not null
@@ -23,7 +23,7 @@ export async function listTicketClients(): Promise<TicketClient[]> {
       group by c.id order by c.name`
   );
   // المصاعد المسجلة (المباني والمصاعد) مع عقد كل مصعد: أحدث عقد معتمد فعّال يشمله
-  const registered = (await pool.query(
+  const registered = (await db.query(
     `select b.client_id, e.id, ${BUILDING_DISPLAY} as building, e.name_or_number,
             (select l.contract_root_id from contract_elevators_link l
                join lateral (select status from documents where root_id = l.contract_root_id order by (status = 'confirmed') desc, revision desc limit 1) d on true

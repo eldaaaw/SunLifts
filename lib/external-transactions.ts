@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { HttpError } from "./errors";
 import { todayRiyadh } from "./dates";
 import type { ExternalKind } from "./external-labels";
@@ -34,7 +34,7 @@ const map = (r: Row): ExternalTransaction => ({
 
 /** بلاغات يُربط بها تعامل على العقد: بلاغات العقد، وبلاغات عميله غير المرتبطة بعقد (الأحدث أولاً) */
 export async function contractTicketOptions(rootId: string): Promise<{ id: string; label: string }[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select k.id, k.number, k.description from tickets k
       where k.contract_root_id = $1
          or (k.contract_root_id is null and k.client_id = (select client_id from documents where root_id = $1 order by (status = 'confirmed') desc, revision desc limit 1))
@@ -43,11 +43,11 @@ export async function contractTicketOptions(rootId: string): Promise<{ id: strin
 }
 
 export async function contractTransactions(rootId: string): Promise<ExternalTransaction[]> {
-  return (await pool.query<Row>(`${SELECT} where t.contract_root_id = $1 order by t.occurred_on desc, t.created_at desc`, [rootId])).rows.map(map);
+  return (await db.query<Row>(`${SELECT} where t.contract_root_id = $1 order by t.occurred_on desc, t.created_at desc`, [rootId])).rows.map(map);
 }
 export async function contactTransactions(contactId: string): Promise<ExternalTransaction[]> {
   if (!isUuid(contactId)) throw new HttpError(404, "الجهة غير موجودة");
-  return (await pool.query<Row>(`${SELECT} where t.contact_id = $1 order by t.occurred_on desc, t.created_at desc limit 500`, [contactId])).rows.map(map);
+  return (await db.query<Row>(`${SELECT} where t.contact_id = $1 order by t.occurred_on desc, t.created_at desc limit 500`, [contactId])).rows.map(map);
 }
 
 export async function addTransaction(i: { contractRootId: string; contactId: string; description: string; amount: number; date?: string; ticketId?: string | null }, by: string): Promise<string> {
@@ -58,20 +58,20 @@ export async function addTransaction(i: { contractRootId: string; contactId: str
   if (!Number.isFinite(amount) || amount < 0 || amount > 99_999_999) throw new HttpError(400, "التكلفة يجب أن تكون مبلغاً صحيحاً");
   const date = i.date || todayRiyadh();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) throw new HttpError(400, "تاريخ التعامل غير صالح");
-  if (!isUuid(i.contractRootId) || !(await pool.query(`select 1 from documents where id = $1 and doc_type = 'contract'`, [i.contractRootId])).rows[0])
+  if (!isUuid(i.contractRootId) || !(await db.query(`select 1 from documents where id = $1 and doc_type = 'contract'`, [i.contractRootId])).rows[0])
     throw new HttpError(404, "العقد غير موجود");
-  if (!isUuid(i.contactId) || !(await pool.query(`select 1 from external_contacts where id = $1`, [i.contactId])).rows[0])
+  if (!isUuid(i.contactId) || !(await db.query(`select 1 from external_contacts where id = $1`, [i.contactId])).rows[0])
     throw new HttpError(404, "الجهة الخارجية غير موجودة (ربما حُذفت)");
   const ticketId = i.ticketId || null;
   if (ticketId && (!isUuid(ticketId) || !(await contractTicketOptions(i.contractRootId)).some((t) => t.id === ticketId)))
     throw new HttpError(400, "البلاغ ليس من بلاغات هذا العقد أو عميله");
-  return (await pool.query(
+  return (await db.query(
     `insert into external_transactions (contract_root_id, contact_id, description, amount, occurred_on, created_by, ticket_id) values ($1,$2,$3,$4,$5,$6,$7) returning id`,
     [i.contractRootId, i.contactId, description, amount, date, by, ticketId])).rows[0].id;
 }
 export async function deleteTransaction(id: string): Promise<{ description: string; contractRootId: string }> {
   if (!isUuid(id)) throw new HttpError(404, "التعامل غير موجود");
-  const r = (await pool.query(`delete from external_transactions where id = $1 returning description, contract_root_id`, [id])).rows[0];
+  const r = (await db.query(`delete from external_transactions where id = $1 returning description, contract_root_id`, [id])).rows[0];
   if (!r) throw new HttpError(404, "التعامل غير موجود (ربما حُذف)");
   return { description: r.description, contractRootId: r.contract_root_id };
 }

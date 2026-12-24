@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import { setTracking } from "./tracking";
 import type { ContractState } from "./tracking-labels";
@@ -115,11 +115,11 @@ export async function purgeQuote(rootId: string, reason: string, by: string): Pr
  */
 export async function quickEditContract(rootId: string, e: { internalName?: string; state?: ContractState }) {
   const ok = /^[0-9a-f-]{36}$/i.test(rootId)
-    && (await pool.query(`select 1 from documents where id = $1 and root_id = id and doc_type = 'contract'`, [rootId])).rowCount;
+    && (await db.query(`select 1 from documents where id = $1 and root_id = id and doc_type = 'contract'`, [rootId])).rowCount;
   if (!ok) throw new HttpError(404, "العقد غير موجود");
   const name = e.internalName === undefined ? undefined : e.internalName.trim();
   if (name !== undefined)
-    await pool.query(`update documents set internal_name = $2 where root_id = $1 and internal_name is distinct from $2`, [rootId, name || null]);
+    await db.query(`update documents set internal_name = $2 where root_id = $1 and internal_name is distinct from $2`, [rootId, name || null]);
   if (e.state !== undefined) await setTracking(rootId, { state: e.state });
   return { internalName: name, state: e.state };
 }

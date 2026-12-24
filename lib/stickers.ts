@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { HttpError } from "./errors";
 import { companyBrand } from "./company";
 import { BUILDING_DISPLAY, ELEVATOR_ORDER } from "./assets";
@@ -38,13 +38,13 @@ export const parseIds = (raw: string | null | undefined) =>
 /** ids فارغة = كل مصاعد العقد */
 export async function contractStickers(rootId: string, ids: string[] = []): Promise<StickerSheetData> {
   if (!isUuid(rootId)) throw new HttpError(404, "العقد غير موجود");
-  const d = (await pool.query(
+  const d = (await db.query(
     `select d.id, d.serial_number, d.title, d.meta, c.name as client
        from documents d join clients c on c.id = d.client_id
       where d.root_id = $1 and d.doc_type = 'contract'
       order by (d.status = 'confirmed') desc, d.revision desc limit 1`, [rootId])).rows[0];
   if (!d) throw new HttpError(404, "العقد غير موجود");
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select e.id, e.serial_number, e.name_or_number, e.type, ${BUILDING_DISPLAY} as building
        from contract_elevators_link l join elevators e on e.id = l.elevator_id join buildings b on b.id = e.building_id
       where l.contract_root_id = $1 order by ${ELEVATOR_ORDER}`, [rootId]);

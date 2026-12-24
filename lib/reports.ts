@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { listAllDocuments, type ArchiveFilters, type ArchiveRow } from "./archive";
 import { getAgentSummaries, getAllCommissionLines, type AgentSummary, type CommissionLine } from "./agents";
 import { getDashboard, type Dashboard } from "./dashboard";
@@ -74,7 +74,7 @@ export async function buildReport(kind: ReportKind, params: Record<string, strin
   if (kind === "contracts") {
     const f = filtersFromParams("contract", get);
     const rows = await listAllDocuments(f);
-    const agentName = f.agent ? rows.find((r) => r.agentId === f.agent)?.agentName || (await pool.query(`select name from agents where id = $1`, [f.agent])).rows[0]?.name : undefined;
+    const agentName = f.agent ? rows.find((r) => r.agentId === f.agent)?.agentName || (await db.query(`select name from agents where id = $1`, [f.agent])).rows[0]?.name : undefined;
     const payments = Object.fromEntries(PAYMENT_STATUSES.map((k) => [k, { count: 0, value: 0 }])) as Record<PaymentStatus, CV>;
     const states = Object.fromEntries(CONTRACT_STATES.map((k) => [k, { count: 0, value: 0 }])) as Record<ContractState, CV>;
     let count = 0, total = 0, excludedDrafts = 0, outstanding = 0;
@@ -130,7 +130,7 @@ export async function buildReport(kind: ReportKind, params: Record<string, strin
 
 
 async function yearVisits(year: number, today: string, current: boolean): Promise<NonNullable<OverviewOps["visits"]>> {
-  const [{ rows }, now] = await Promise.all([pool.query(
+  const [{ rows }, now] = await Promise.all([db.query(
     `select extract(month from scheduled_date)::int as month, count(*)::int as total,
             count(*) filter (where status = 'completed_clear')::int as clear,
             count(*) filter (where status = 'completed_notes')::int as notes,
@@ -147,13 +147,13 @@ async function yearVisits(year: number, today: string, current: boolean): Promis
 async function yearInspections(year: number, today: string, current: boolean): Promise<NonNullable<OverviewOps["inspections"]>> {
   const inYear = `extract(year from (coalesce(scheduled_at, created_at) at time zone 'Asia/Riyadh')) = $1`;
   const [{ rows }, reasons, now] = await Promise.all([
-    pool.query(
+    db.query(
       `select extract(month from (coalesce(scheduled_at, created_at) at time zone 'Asia/Riyadh'))::int as month, count(*)::int as total,
               count(*) filter (where status = 'scheduled')::int as scheduled, count(*) filter (where status = 'done')::int as done,
               count(*) filter (where status = 'accepted')::int as accepted, count(*) filter (where status = 'rejected')::int as rejected,
               count(*) filter (where contract_root_id is not null)::int as converted
          from inspections where ${inYear} group by 1 order by 1`, [year]),
-    pool.query(
+    db.query(
       `select data->>'rejectReason' as reason, count(*)::int as n from inspections
         where ${inYear} and status = 'rejected' and coalesce(data->>'rejectReason', '') <> ''
         group by 1 order by n desc, 1 limit 5`, [year]),

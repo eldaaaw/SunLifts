@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import { listTeam, type TeamMember } from "./team";
 
@@ -12,8 +12,8 @@ const isUuid = (id: unknown): id is string => typeof id === "string" && /^[0-9a-
 export async function listWorkTeams(people?: TeamMember[]): Promise<WorkTeam[]> {
   const [all, teams, members] = await Promise.all([
     people ? Promise.resolve(people) : listTeam(),
-    pool.query<{ id: string; name: string; supervisor_id: string | null }>(`select id, name, supervisor_id from work_teams order by name, created_at`),
-    pool.query<{ team_id: string; user_id: string; team_role: string }>(`select team_id, user_id, team_role from work_team_members order by position, team_role`),
+    db.query<{ id: string; name: string; supervisor_id: string | null }>(`select id, name, supervisor_id from work_teams order by name, created_at`),
+    db.query<{ team_id: string; user_id: string; team_role: string }>(`select team_id, user_id, team_role from work_team_members order by position, team_role`),
   ]);
   const byId = new Map(all.map((m) => [m.id, m]));
   return teams.rows.map((t) => ({
@@ -72,7 +72,7 @@ export async function saveWorkTeam(id: string | null, input: WorkTeamInput): Pro
 
 export async function deleteWorkTeam(id: string): Promise<string> {
   if (!isUuid(id)) throw new HttpError(404, "الفريق غير موجود");
-  const r = await pool.query<{ name: string }>(`delete from work_teams where id = $1 returning name`, [id]);
+  const r = await db.query<{ name: string }>(`delete from work_teams where id = $1 returning name`, [id]);
   if (!r.rows[0]) throw new HttpError(404, "الفريق غير موجود (ربما حُذف)");
   return r.rows[0].name;
 }

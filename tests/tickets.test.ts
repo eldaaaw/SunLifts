@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,7 @@ let db: typeof import("../lib/db");
 let tickets: typeof import("../lib/tickets-db");
 const setup = new Pool({ connectionString: url });
 setup.on("connect", (c) => { c.on("notice", () => {}); });
-const q = (sql: string, p: unknown[] = []) => db.pool.query(sql, p);
+const q = (sql: string, p: unknown[] = []) => db.db.query(sql, p);
 
 let admin: string, viewer: string, noPerm: string, inactive: string;
 let viewerRole: string, plainRole: string;
@@ -27,6 +27,8 @@ const input = (receiverUserId: unknown, extra: Record<string, unknown> = {}) =>
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   db = await import("../lib/db");
   tickets = await import("../lib/tickets-db");
   const adminRole = (await q(`select id from roles where is_admin limit 1`)).rows[0].id;
@@ -36,8 +38,9 @@ before(async () => {
   viewer = await user("sara", "سارة", viewerRole);
   noPerm = await user("acct", "محاسب", plainRole);
   inactive = await user("gone", "سابق", viewerRole, false);
+  });
 });
-after(async () => { await setup.end(); await db?.pool.end(); });
+after(async () => { await setup.end(); await db?.endPool(); });
 
 test("a fresh install seeds no receiver names: options are exactly the active users who follow tickets (or admins)", async () => {
   assert.equal(Number((await q(`select count(*) n from tickets`)).rows[0].n), 0);

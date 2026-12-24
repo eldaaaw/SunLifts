@@ -1,4 +1,4 @@
-import { pgErrorCode, pool, withTx, type Queryable } from "./db";
+import { pgErrorCode, db, withTx, type Queryable } from "./db";
 import { JOB_TITLE_MAX, specialtyOfJob, type Specialty } from "./specialty";
 import { HttpError } from "./errors";
 import { checkPasswordStrength, destroyUserSessions, hashPassword } from "./auth";
@@ -21,19 +21,19 @@ export type AuditRow = { id: number; at: string; username: string | null; action
 const USERNAME = /^[A-Za-z0-9._@-]{3,50}$/;
 
 export async function listUsers(): Promise<UserRow[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select u.id, u.username, u.display_name, u.role_id, r.name role_name, r.is_admin, u.active, u.last_login_at, u.phone, u.specialty, u.job_title
        from users u join roles r on r.id = u.role_id order by u.created_at`);
   return rows.map((r) => ({ id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, active: r.active,
     lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null, phone: r.phone ?? "", specialty: r.specialty ?? null, jobTitle: r.job_title ?? "" }));
 }
 export async function listRoles(): Promise<RoleRow[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select r.id, r.name, r.permissions, r.is_admin, count(u.id)::int users from roles r left join users u on u.role_id = r.id group by r.id order by r.is_admin desc, r.created_at`);
   return rows.map((r) => ({ id: r.id, name: r.name, permissions: r.permissions ?? [], isAdmin: r.is_admin, users: r.users }));
 }
 export async function listAudit(limit = 100): Promise<AuditRow[]> {
-  const { rows } = await pool.query(`select id, at, username, action, target, detail from audit_log order by id desc limit $1`, [limit]);
+  const { rows } = await db.query(`select id, at, username, action, target, detail from audit_log order by id desc limit $1`, [limit]);
   return rows.map((r) => ({ id: Number(r.id), at: new Date(r.at).toISOString(), username: r.username, action: r.action, target: r.target, detail: r.detail }));
 }
 
@@ -43,7 +43,7 @@ async function activeAdminsExcluding(q: Queryable, userId: string) {
 
 /** دور الموظف الجديد إن لم يُحدَّد: الدور غير الإداري الأقل صلاحيات (يغيّره المدير لاحقاً من «تعديل المستخدم») */
 async function lowestRole(): Promise<string> {
-  const r = (await pool.query(`select id from roles where not is_admin order by cardinality(permissions), name limit 1`)).rows[0];
+  const r = (await db.query(`select id from roles where not is_admin order by cardinality(permissions), name limit 1`)).rows[0];
   if (!r) throw new HttpError(409, "لا يوجد دور غير إداري. أنشئ دوراً من صفحة الأدوار أولاً.");
   return r.id;
 }
@@ -55,7 +55,7 @@ export async function createUser(i: { username: string; displayName: string; pas
   if (!displayName) throw new HttpError(400, "الاسم الظاهر مطلوب");
   checkPasswordStrength(i.password);
   try {
-    const r = await pool.query(`insert into users (username, display_name, password_hash, role_id, phone, specialty, job_title) values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+    const r = await db.query(`insert into users (username, display_name, password_hash, role_id, phone, specialty, job_title) values ($1,$2,$3,$4,$5,$6,$7) returning id`,
       [username, displayName.slice(0, 100), await hashPassword(i.password), i.roleId ?? (await lowestRole()), prof.phone ?? "", prof.specialty ?? null, prof.jobTitle ?? ""]);
     return r.rows[0].id as string;
   } catch (e) {
@@ -111,22 +111,22 @@ function cleanPerms(perms: string[]) {
 export async function createRole(name: string, perms: string[]) {
   if (!name.trim()) throw new HttpError(400, "اسم الدور مطلوب");
   try {
-    return (await pool.query(`insert into roles (name, permissions) values ($1,$2) returning id`, [name.trim().slice(0, 50), cleanPerms(perms)])).rows[0].id as string;
+    return (await db.query(`insert into roles (name, permissions) values ($1,$2) returning id`, [name.trim().slice(0, 50), cleanPerms(perms)])).rows[0].id as string;
   } catch (e) { if (pgErrorCode(e) === "23505") throw new HttpError(409, "يوجد دور بهذا الاسم"); throw e; }
 }
 export async function updateRole(id: string, name: string, perms: string[]) {
-  const r = (await pool.query(`select is_admin from roles where id = $1`, [id])).rows[0];
+  const r = (await db.query(`select is_admin from roles where id = $1`, [id])).rows[0];
   if (!r) throw new HttpError(404, "الدور غير موجود");
   if (r.is_admin) throw new HttpError(409, "دور المدير يملك كل الصلاحيات ولا يُعدَّل");
   if (!name.trim()) throw new HttpError(400, "اسم الدور مطلوب");
-  try { await pool.query(`update roles set name = $2, permissions = $3 where id = $1`, [id, name.trim().slice(0, 50), cleanPerms(perms)]); }
+  try { await db.query(`update roles set name = $2, permissions = $3 where id = $1`, [id, name.trim().slice(0, 50), cleanPerms(perms)]); }
   catch (e) { if (pgErrorCode(e) === "23505") throw new HttpError(409, "يوجد دور بهذا الاسم"); throw e; }
   // الجلسات تقرأ الصلاحيات من القاعدة في كل طلب، فيسري التعديل فوراً بلا إعادة دخول
 }
 export async function deleteRole(id: string) {
-  const r = (await pool.query(`select is_admin, (select count(*) from users where role_id = $1) n from roles where id = $1`, [id])).rows[0];
+  const r = (await db.query(`select is_admin, (select count(*) from users where role_id = $1) n from roles where id = $1`, [id])).rows[0];
   if (!r) throw new HttpError(404, "الدور غير موجود");
   if (r.is_admin) throw new HttpError(409, "لا يُحذف دور المدير");
   if (Number(r.n) > 0) throw new HttpError(409, `يستخدم هذا الدور ${r.n} مستخدم. انقلهم إلى دور آخر أولاً.`);
-  await pool.query(`delete from roles where id = $1`, [id]);
+  await db.query(`delete from roles where id = $1`, [id]);
 }

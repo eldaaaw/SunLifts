@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { phoneKey } from "./phone";
 import { HttpError } from "./errors";
 import { isProofFile, PROOF_MIMES } from "./upload-check";
@@ -34,7 +34,7 @@ const norm = (v: string) => v.trim().replace(/\s+/g, " ");
 
 /** كل العملاء مع عدد عقودهم وعروضهم، ووسم «مكرر محتمل» (اسم أو جوال متطابق مع عميل آخر) */
 export async function listClients(q = ""): Promise<ClientRow[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select c.id, c.name, c.vat_number, c.address, c.contact_person, c.phone, c.email, c.notes, c.blacklisted_at, c.blacklist_reason, bu.display_name blacklisted_by,
             count(distinct d.root_id) filter (where d.doc_type = 'contract') contracts,
             count(distinct d.root_id) filter (where d.doc_type = 'quote') quotes,
@@ -78,7 +78,7 @@ export async function getClient(id: string): Promise<{ client: ClientRow; docs: 
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   const client = (await listClients()).find((c) => c.id === id);
   if (!client) return null;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select d.id, d.doc_type, d.status, d.parent_id, d.serial_number, d.legacy_contract_number, d.internal_name, d.title, d.total, d.issue_date,
             case when d.doc_type = 'quote' and d.status = 'confirmed' then coalesce(qt.status, 'prepared') end execution
        from documents d left join quote_tracking qt on qt.root_id = d.root_id
@@ -89,7 +89,7 @@ export async function getClient(id: string): Promise<{ client: ClientRow; docs: 
     execution: r.execution ?? null,
   }));
   const blacklistFiles: BlacklistFile[] = client.blacklisted
-    ? (await pool.query(`select id, name, mime, size from client_blacklist_files where client_id = $1 order by created_at, id`, [id])).rows
+    ? (await db.query(`select id, name, mime, size from client_blacklist_files where client_id = $1 order by created_at, id`, [id])).rows
     : [];
   return { client, docs, blacklistFiles };
 }
@@ -105,7 +105,7 @@ function clean(i: ClientInput) {
 /** إضافة عميل من صفحة العملاء (بلا وثائق بعد). المكرر المحتمل يُوسَم في القائمة ويُدمج لاحقاً */
 export async function createClient(input: ClientInput): Promise<{ id: string }> {
   const c = clean(input);
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `insert into clients (name, vat_number, address, contact_person, phone, email) values ($1,$2,$3,$4,$5,$6) returning id`,
     [c.name, c.vat || null, c.address || null, c.contact || null, c.phone || null, c.email || null]);
   return { id: rows[0].id };
@@ -113,7 +113,7 @@ export async function createClient(input: ClientInput): Promise<{ id: string }> 
 
 export async function updateClient(id: string, input: ClientInput): Promise<void> {
   const c = clean(input);
-  const r = await pool.query(
+  const r = await db.query(
     `update clients set name=$2, vat_number=$3, address=$4, contact_person=$5, phone=$6, email=$7, updated_at=now() where id=$1`,
     [id, c.name, c.vat || null, c.address || null, c.contact || null, c.phone || null, c.email || null]);
   if (r.rowCount === 0) throw new HttpError(404, "العميل غير موجود");
@@ -122,7 +122,7 @@ export async function updateClient(id: string, input: ClientInput): Promise<void
 export async function setClientNotes(id: string, notes: string): Promise<void> {
   const v = notes.replace(/\r\n/g, "\n").trim();
   if (v.length > 5000) throw new HttpError(400, "الملاحظات طويلة جداً (الحد 5000 حرف)");
-  const r = await pool.query(`update clients set notes=$2, updated_at=now() where id=$1`, [id, v || null]);
+  const r = await db.query(`update clients set notes=$2, updated_at=now() where id=$1`, [id, v || null]);
   if (r.rowCount === 0) throw new HttpError(404, "العميل غير موجود");
 }
 
@@ -151,7 +151,7 @@ export function checkBlacklistInput(reason: string, files: BlacklistUpload[]): s
 
 export async function setClientBlacklist(id: string, block: { by: string; reason: string; files: BlacklistUpload[] } | null): Promise<void> {
   if (block) block = { ...block, reason: checkBlacklistInput(block.reason, block.files) };
-  if (!(await pool.query(`select 1 from clients where id = $1`, [id])).rowCount) throw new HttpError(404, "العميل غير موجود");
+  if (!(await db.query(`select 1 from clients where id = $1`, [id])).rowCount) throw new HttpError(404, "العميل غير موجود");
   // الملفات تُرفع أولاً بحجز تنظيف، ثم المعاملة تستبدل الصفوف (القديمة تدخل طابور التنظيف بالمشغّل) وتثبّت الحجز
   const stored: { key: string; sha256: string; size: number; name: string; mime: string }[] = [];
   try {
@@ -177,7 +177,7 @@ export async function setClientBlacklist(id: string, block: { by: string; reason
 
 export async function getBlacklistFile(fileId: string): Promise<(BlacklistFile & { data: Buffer }) | null> {
   if (!/^[0-9a-f-]{36}$/i.test(fileId)) return null;
-  const r = (await pool.query(`select id, name, mime, size, storage_key from client_blacklist_files where id = $1`, [fileId])).rows[0];
+  const r = (await db.query(`select id, name, mime, size, storage_key from client_blacklist_files where id = $1`, [fileId])).rows[0];
   if (!r) return null;
   const f = await storage.get(r.storage_key);
   return f ? { id: r.id, name: r.name, mime: r.mime, size: r.size, data: f.data } : null;
@@ -222,15 +222,15 @@ async function mergeClientsTx(fromId: string, intoId: string): Promise<{ moved: 
 
 /** حذف عميل لا وثائق له (المسودات تُعدّ وثائق: احذفها أو انقلها بالدمج أولاً) */
 export async function deleteClient(id: string): Promise<void> {
-  const n = Number((await pool.query(`select count(*) n from documents where client_id=$1`, [id])).rows[0].n);
+  const n = Number((await db.query(`select count(*) n from documents where client_id=$1`, [id])).rows[0].n);
   if (n > 0) throw new HttpError(409, `لهذا العميل ${n} وثيقة. لا يُحذف إلا بعد نقل وثائقه (دمجه في عميل آخر).`);
-  const fin = Number((await pool.query(`select (select count(*) from invoices where client_id=$1) + (select count(*) from payments where client_id=$1) n`, [id])).rows[0].n);
+  const fin = Number((await db.query(`select (select count(*) from invoices where client_id=$1) + (select count(*) from payments where client_id=$1) n`, [id])).rows[0].n);
   if (fin > 0) throw new HttpError(409, "لهذا العميل فواتير أو مقبوضات مسجلة، فلا يُحذف حفاظاً على السجل المالي. ادمجه في عميل آخر بدل حذفه.");
-  const sites = Number((await pool.query(`select count(*) n from buildings where client_id=$1`, [id])).rows[0].n);
+  const sites = Number((await db.query(`select count(*) n from buildings where client_id=$1`, [id])).rows[0].n);
   if (sites > 0) throw new HttpError(409, "لهذا العميل مبانٍ ومصاعد مسجلة. احذفها أو ادمجه في عميل آخر.");
   // آخر خط: أي سجل آخر مرتبط بقيد restrict (مثل جدول أُضيف لاحقاً) يُرفض برسالة واضحة لا بخطأ خادم
   try {
-    const r = await pool.query(`delete from clients where id=$1`, [id]);
+    const r = await db.query(`delete from clients where id=$1`, [id]);
     if (r.rowCount === 0) throw new HttpError(404, "العميل غير موجود");
     await afterCommitSweep();
   } catch (e) {

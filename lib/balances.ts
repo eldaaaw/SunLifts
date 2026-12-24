@@ -1,4 +1,4 @@
-import { pool, withTx, type Queryable } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { audit, confirmPasswordAttempt } from "./auth";
 import { can, type SessionUser } from "./permissions";
@@ -26,7 +26,7 @@ export const balanceOf = (r: any): Balance => ({
 });
 
 /** رصيد وثيقة معتمدة، أو null إن لم تُعتمد بعد */
-export async function getBalance(kind: DocKind, rootId: string, q: Queryable = pool): Promise<(Balance & { installmentsCovered: number | null }) | null> {
+export async function getBalance(kind: DocKind, rootId: string, q: Queryable = db): Promise<(Balance & { installmentsCovered: number | null }) | null> {
   if (!UUID.test(rootId)) return null;
   const r = (await q.query(`select * from ${VIEW[kind]} where root_id = $1`, [rootId])).rows[0];
   return r ? { ...balanceOf(r), installmentsCovered: kind === "contract" ? (r.installments_covered ?? null) : null } : null;
@@ -107,7 +107,7 @@ export async function setOpeningPaid(me: SessionUser, input: { kind: DocKind; ro
       [input.rootId, amount, reason, me.id]);
     return prev;
   });
-  const serial = (await pool.query(`select serial_number from documents where root_id = $1 and status = 'confirmed' limit 1`, [input.rootId])).rows[0]?.serial_number;
+  const serial = (await db.query(`select serial_number from documents where root_id = $1 and status = 'confirmed' limit 1`, [input.rootId])).rows[0]?.serial_number;
   await audit(me, "payments.opening", serial ?? input.rootId, `old=${before.toFixed(2)} new=${amount.toFixed(2)} reason=${reason}`);
   return { before, after: amount };
 }

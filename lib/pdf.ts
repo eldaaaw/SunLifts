@@ -1,6 +1,7 @@
 import puppeteer, { type Browser, type Page } from "puppeteer";
 import { signPrintToken } from "./print-token";
 import { internalKey } from "./session-cookie";
+import { requireTenantId } from "./db";
 import type { PdfMode } from "./types";
 import { HttpError } from "./errors";
 
@@ -34,14 +35,15 @@ export function printRequestAllowed(url: string, origin: string): boolean {
  * حارس صفحة الطباعة: Chrome بلا واجهة لا يطلب شيئاً خارج أصل التطبيق (لا SSRF من محتوى الوثيقة، ولا تتبّع)،
  * والمفتاح الداخلي يُضاف لطلبات الأصل نفسه فقط، فلا يتسرّب إلى أي مضيف آخر (كان setExtraHTTPHeaders يرسله لكل طلب).
  */
-export async function guardPrintPage(page: Page, origin: string, key: string): Promise<void> {
+export async function guardPrintPage(page: Page, origin: string, key: string, tenantId: string): Promise<void> {
   await page.setRequestInterception(true);
   page.on("request", (r) => {
     if (r.isInterceptResolutionHandled()) return;
     const url = r.url();
     if (!printRequestAllowed(url, origin)) { void r.abort("blockedbyclient"); return; }
     const inline = url.startsWith("data:") || url.startsWith("blob:");
-    void r.continue(inline ? undefined : { headers: { ...r.headers(), "x-internal-key": key } });
+    // مستأجر الطلب يرافق المفتاح الداخلي (lib/request-tenant.ts لا يقبل x-tenant-id إلا معه)، ولأصل التطبيق وحده
+    void r.continue(inline ? undefined : { headers: { ...r.headers(), "x-internal-key": key, "x-tenant-id": tenantId } });
   });
 }
 
@@ -103,7 +105,7 @@ async function printUrl(url: string): Promise<Buffer> {
   const page = await (await getBrowser()).newPage();
   try {
     // بوابة الدخول (middleware.ts) تشمل صفحة الطباعة وصور التوقيع والختم، فنرسل المفتاح الداخلي لأصل التطبيق وحده، ونحجب ما سواه
-    await guardPrintPage(page, new URL(url).origin, await internalKey());
+    await guardPrintPage(page, new URL(url).origin, await internalKey(), await requireTenantId());
     // لا نفعّل وضع الطباعة هنا: page.pdf() يطبع بوضع الطباعة تلقائياً، وتفعيله قبل الفتح كان يُخفي القياس فتنحشر الوثيقة في صفحة واحدة
     await page.goto(url, { waitUntil: "networkidle0", timeout: 30_000 }).catch((e: Error) => {
       // عنوان الطباعة الداخلي خاطئ أو التطبيق لا يعمل عليه: رسالة تحدد السبب بدل «خطأ غير متوقع»

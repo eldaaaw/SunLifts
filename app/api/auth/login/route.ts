@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { cookies, headers } from "next/headers";
 import { z } from "zod";
-import { pool } from "@/lib/db";
+import { db, withTenant } from "@/lib/db";
+import { soleTenantId, tenantBySlug } from "@/lib/tenants";
+import { HttpError } from "@/lib/errors";
 import { audit, createSession } from "@/lib/auth";
 import { clientIp } from "@/lib/client-ip";
 import { DEVICE_COOKIE, deviceCookieOptions } from "@/lib/device-cookie";
@@ -17,16 +19,21 @@ export async function POST(req: Request) {
     const { username, password } = body.parse(await req.json());
     const jar = await cookies();
     const ip = await clientIp();
-    const r = await attemptLogin({ username, password, ip, deviceCookie: jar.get(DEVICE_COOKIE)?.value });
-    if (!r.ok) {
-      return NextResponse.json({ error: r.error }, { status: r.status, headers: r.status === 429 ? { "Retry-After": String(r.retryAfterSec) } : undefined });
-    }
-    const s = await createSession(r.user.id);
-    await pool.query(`update users set last_login_at = now() where id = $1`, [r.user.id]);
-    const secure = (await headers()).get("x-forwarded-proto") === "https";
-    jar.set(COOKIE_NAME, s.cookieValue, sessionCookieOptions(secure));
-    jar.set(DEVICE_COOKIE, r.deviceCookie, deviceCookieOptions(secure));
-    await audit(r.user, "login", r.user.username, `ip=${ip ?? "unknown"}`);
-    return NextResponse.json({ ok: true });
+    // مستأجر الدخول: المنشأة الوحيدة في التثبيت (رمز المنشأة في الخطوة 4)
+    const tenantId = (await soleTenantId()) ?? (await tenantBySlug("default"))?.id;
+    if (!tenantId) throw new HttpError(400, "رمز المنشأة مطلوب");
+    return await withTenant(tenantId, async () => {
+      const r = await attemptLogin({ username, password, ip, deviceCookie: jar.get(DEVICE_COOKIE)?.value });
+      if (!r.ok) {
+        return NextResponse.json({ error: r.error }, { status: r.status, headers: r.status === 429 ? { "Retry-After": String(r.retryAfterSec) } : undefined });
+      }
+      const s = await createSession(r.user.id);
+      await db.query(`update users set last_login_at = now() where id = $1`, [r.user.id]);
+      const secure = (await headers()).get("x-forwarded-proto") === "https";
+      jar.set(COOKIE_NAME, s.cookieValue, sessionCookieOptions(secure));
+      jar.set(DEVICE_COOKIE, r.deviceCookie, deviceCookieOptions(secure));
+      await audit(r.user, "login", r.user.username, `ip=${ip ?? "unknown"}`);
+      return NextResponse.json({ ok: true });
+    });
   } catch (e) { return handleError(e); }
 }

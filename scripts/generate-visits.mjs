@@ -6,13 +6,23 @@ const pool = new pg.Pool({
   max: 1,
   connectionTimeoutMillis: 10000,
 });
+// لكل مستأجر نشط في سياقه (app.tenant_id للمعاملة وحدها): الدالة ترى عقود المستأجر وحده تحت RLS
 async function run() {
-  const { rows } = await pool.query(
-    "select generate_monthly_visits() as added",
-  );
-  console.log(
-    `${new Date().toISOString()} Monthly visits generated: ${rows[0].added}`,
-  );
+  const tenants = (await pool.query("select id from active_tenant_ids() as id")).rows.map((r) => r.id);
+  let added = 0;
+  for (const t of tenants) {
+    const c = await pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("select set_config('app.tenant_id', $1, true)", [t]);
+      added += (await c.query("select generate_monthly_visits() as added")).rows[0].added;
+      await c.query("commit");
+    } catch (e) {
+      await c.query("rollback").catch(() => {});
+      throw e;
+    } finally { c.release(); }
+  }
+  console.log(`${new Date().toISOString()} Monthly visits generated: ${added} (${tenants.length} tenants)`);
 }
 if (process.argv.includes("--watch")) {
   const tick = () =>

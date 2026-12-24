@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { ELEVATOR_ORDER } from "./assets";
 import { HttpError } from "./errors";
 import { todayRiyadh } from "./dates";
@@ -24,7 +24,7 @@ export const LIVE_VISIT = `(v.status <> 'scheduled' or coalesce((select state = 
 
 export async function generateVisits() {
   return Number(
-    (await pool.query("select generate_monthly_visits() as added")).rows[0]
+    (await db.query("select generate_monthly_visits() as added")).rows[0]
       .added,
   );
 }
@@ -56,7 +56,7 @@ const map = (r: Row): Visit => ({
 
 export async function listVisits(start: string, end: string): Promise<Visit[]> {
   const rows = (
-    await pool.query<Row>(
+    await db.query<Row>(
       `${SELECT} where v.scheduled_date >= $1::date and v.scheduled_date < $2::date and ${PERIODIC_VISIT} order by v.scheduled_date,v.site_name`,
       [start, end],
     )
@@ -64,7 +64,7 @@ export async function listVisits(start: string, end: string): Promise<Visit[]> {
   return rows.map(map);
 }
 export async function visitStats(): Promise<VisitStats> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select
     count(*) filter(where scheduled_date=$1::date)::int as today,
     count(*) filter(where (completed_at at time zone 'Asia/Riyadh')::date=$1::date)::int as completed,
@@ -86,7 +86,7 @@ export async function quickVisits(filter: string): Promise<Visit[]> {
   };
   if (!conditions[filter]) throw new HttpError(400, "المرشح غير صالح");
   return (
-    await pool.query<Row>(
+    await db.query<Row>(
       `${SELECT} where (${conditions[filter]}) and ${LIVE_VISIT} order by v.scheduled_date,v.site_name`,
       [todayRiyadh()],
     )
@@ -95,7 +95,7 @@ export async function quickVisits(filter: string): Promise<Visit[]> {
 export async function getVisit(id: string): Promise<VisitDetail> {
   if (!/^[0-9a-f-]{36}$/i.test(id))
     throw new HttpError(404, "الزيارة غير موجودة");
-  const row = (await pool.query<Row>(`${SELECT} where v.id=$1`, [id])).rows[0];
+  const row = (await db.query<Row>(`${SELECT} where v.id=$1`, [id])).rows[0];
   if (!row) throw new HttpError(404, "الزيارة غير موجودة");
   const visit = map(row);
   // مصاعد الزيارة: لقطتها لحظة التوليد (ترحيل 059)؛ والزيارة القديمة بلا لقطة: مصاعد العقد الحالية بترتيبها الثابت (بالموضع)
@@ -103,8 +103,8 @@ export async function getVisit(id: string): Promise<VisitDetail> {
   type ERow = { id: string; serial_number: string; name_or_number: string; type: string | null; floors: number | null; plate_serial: string; needs_details: boolean };
   const cols = "e.id, e.serial_number, e.name_or_number, e.type, e.floors, e.plate_serial, e.needs_details";
   const rows = snapshot.length
-    ? (await pool.query<ERow>(`select ${cols} from elevators e where e.id = any($1::uuid[])`, [snapshot])).rows
-    : (await pool.query<ERow>(`select ${cols} from contract_elevators_link l join elevators e on e.id = l.elevator_id where l.contract_root_id = $1 order by ${ELEVATOR_ORDER}`, [visit.rootId])).rows;
+    ? (await db.query<ERow>(`select ${cols} from elevators e where e.id = any($1::uuid[])`, [snapshot])).rows
+    : (await db.query<ERow>(`select ${cols} from contract_elevators_link l join elevators e on e.id = l.elevator_id where l.contract_root_id = $1 order by ${ELEVATOR_ORDER}`, [visit.rootId])).rows;
   const byId = new Map(rows.map((r) => [r.id, r]));
   const ordered = snapshot.length ? snapshot.map((x) => byId.get(x)).filter((r): r is ERow => !!r) : rows;
   const elevators: VisitElevator[] = ordered.map((r) => ({
@@ -114,7 +114,7 @@ export async function getVisit(id: string): Promise<VisitDetail> {
   const elevatorSerials = elevators.map((e) => e.serial);
   if (!visit.checklist.length) {
     const templates = (
-      await pool.query<{ elevator_no: number; elevator_id: string | null; title: string; checks: { id: string; label: string }[] }>(
+      await db.query<{ elevator_no: number; elevator_id: string | null; title: string; checks: { id: string; label: string }[] }>(
         "select elevator_no,elevator_id,title,checks from visit_checklist_templates where contract_root_id=$1",
         [visit.rootId],
       )
@@ -139,7 +139,7 @@ export async function getVisit(id: string): Promise<VisitDetail> {
     });
   }
   const history = (
-    await pool.query<VisitHistory>(
+    await db.query<VisitHistory>(
       `select id::text,action,actor_name as actor,at::text,
     before_data->>'scheduled_date' as "beforeDate",after_data->>'scheduled_date' as "afterDate",
     coalesce(after_data->>'incomplete_reason','') as reason,coalesce(after_data->>'notes','') as notes
@@ -153,7 +153,7 @@ export async function getVisit(id: string): Promise<VisitDetail> {
 
 /** جهات اتصال الزيارة من أحدث مراجعة للعقد (المعتمدة أولاً): المالك أساسي، والحارس بديل */
 async function visitContacts(rootId: string): Promise<VisitContacts> {
-  const r = (await pool.query<Record<"hotelName" | "clientName" | "clientPhone" | "contactPerson" | "location" | "elevatorType" | "hasOwner" | "ownerName" | "guardName" | "guardPhone", string | null>>(
+  const r = (await db.query<Record<"hotelName" | "clientName" | "clientPhone" | "contactPerson" | "location" | "elevatorType" | "hasOwner" | "ownerName" | "guardName" | "guardPhone", string | null>>(
     `select nullif(btrim(d.internal_name), '') as "hotelName", cl.name as "clientName", cl.phone as "clientPhone", cl.contact_person as "contactPerson",
             coalesce(d.project_location, '') as location, coalesce(d.meta->>'elevatorType', '') as "elevatorType",
             coalesce(d.meta->>'hasOwner', 'false') as "hasOwner", coalesce(d.meta->>'ownerName', '') as "ownerName",
@@ -180,7 +180,7 @@ const mapUrlSql = (r: string) => `coalesce((select map_url from contract_locatio
   (select nullif(btrim(x.meta->>'googleMapsUrl'), '') from documents x where x.root_id = ${r} order by (x.status = 'confirmed') desc, x.revision desc limit 1),
   (select map_url from inspections where contract_root_id = ${r} and map_url is not null order by updated_at desc limit 1))`;
 async function contractMapUrl(rootId: string): Promise<string> {
-  const { rows } = await pool.query<{ url: string | null }>(`select ${mapUrlSql("$1::uuid")} as url`, [rootId]);
+  const { rows } = await db.query<{ url: string | null }>(`select ${mapUrlSql("$1::uuid")} as url`, [rootId]);
   return rows[0]?.url ?? "";
 }
 
@@ -191,7 +191,7 @@ async function contractMapUrl(rootId: string): Promise<string> {
 export async function searchVisits(query: string): Promise<VisitSearchGroup[]> {
   const q = normalizeAr(query).slice(0, 100);
   if (q.length < 2) return [];
-  const sites = (await pool.query<{ root: string; serial: string | null; internal: string | null; client: string; location: string; site: string }>(
+  const sites = (await db.query<{ root: string; serial: string | null; internal: string | null; client: string; location: string; site: string }>(
     `select distinct on (v.contract_root_id) v.contract_root_id as root, d.serial_number as serial, nullif(btrim(d.internal_name), '') as internal,
             cl.name as client, coalesce(d.project_location, '') as location, coalesce(v.site_name, '') as site
        from monthly_visits v
@@ -205,10 +205,10 @@ export async function searchVisits(query: string): Promise<VisitSearchGroup[]> {
   const roots = sites.map((x) => x.root);
   const today = todayRiyadh();
   const [open, done, maps] = await Promise.all([
-    pool.query<Row>(`${SELECT} where v.contract_root_id = any($1::uuid[]) and v.status not like 'completed%' and ${LIVE_VISIT} order by v.scheduled_date`, [roots]),
-    pool.query<Row>(`${SELECT} where v.id in (select distinct on (contract_root_id) id from monthly_visits
+    db.query<Row>(`${SELECT} where v.contract_root_id = any($1::uuid[]) and v.status not like 'completed%' and ${LIVE_VISIT} order by v.scheduled_date`, [roots]),
+    db.query<Row>(`${SELECT} where v.id in (select distinct on (contract_root_id) id from monthly_visits
        where contract_root_id = any($1::uuid[]) and status like 'completed%' order by contract_root_id, scheduled_date desc, completed_at desc)`, [roots]),
-    pool.query<{ root: string; url: string | null }>(`select r as root, ${mapUrlSql("r")} as url from unnest($1::uuid[]) r`, [roots]),
+    db.query<{ root: string; url: string | null }>(`select r as root, ${mapUrlSql("r")} as url from unnest($1::uuid[]) r`, [roots]),
   ]);
   const visits = open.rows.map(map), last = done.rows.map(map);
   return sites
@@ -230,9 +230,9 @@ const d2 = (serial: string | null) => serial?.split("-").pop() ?? "";
 
 /** يحفظ رابط موقع عقد الزيارة (من موقع الجهاز في نافذة الزيارة)، فيظهر في كل زيارات العقد */
 export async function setVisitLocation(visitId: string, mapUrl: string, userId: string): Promise<{ rootId: string; mapUrl: string }> {
-  const v = (await pool.query<{ root: string }>(`select contract_root_id as root from monthly_visits where id = $1`, [visitId])).rows[0];
+  const v = (await db.query<{ root: string }>(`select contract_root_id as root from monthly_visits where id = $1`, [visitId])).rows[0];
   if (!v) throw new HttpError(404, "الزيارة غير موجودة");
-  await pool.query(
+  await db.query(
     `insert into contract_locations (contract_root_id, map_url, updated_by) values ($1, $2, $3)
      on conflict (contract_root_id) do update set map_url = excluded.map_url, updated_by = excluded.updated_by, updated_at = now()`,
     [v.root, mapUrl, userId]);
@@ -364,7 +364,7 @@ export async function updateVisit(id: string, raw: unknown, userId: string) {
 }
 export async function pendingVisitQuotes() {
   return (
-    await pool.query<Row>(
+    await db.query<Row>(
       `${SELECT} where v.status='completed_notes' and v.quote_root_id is null order by v.completed_at desc`,
     )
   ).rows.map(map);
@@ -375,13 +375,13 @@ let lastPageGenerate = 0;
 export async function contractVisits(rootId: string) {
   if (Date.now() - lastPageGenerate > 60_000) { lastPageGenerate = Date.now(); await generateVisits(); }
   const visits = (
-    await pool.query<Row>(
+    await db.query<Row>(
       `${SELECT} where v.contract_root_id=$1 and ${PERIODIC_VISIT} order by v.scheduled_date desc`,
       [rootId],
     )
   ).rows.map(map);
   const next = (
-    await pool.query(
+    await db.query(
       "select next_visit_date from contract_tracking where root_id=$1",
       [rootId],
     )

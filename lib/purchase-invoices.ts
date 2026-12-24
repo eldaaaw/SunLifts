@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { pool, pgErrorCode, withTx, type Queryable } from "./db";
+import { db, pgErrorCode, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { normalizeAr } from "./arabic-search";
 import { VAT_RATE, calcVat, latinDigits, normalizeVat, parseAmount, vatError } from "./vat";
@@ -53,8 +53,8 @@ export function parseFilter(sp: URLSearchParams | Record<string, string | undefi
 export async function listPurchaseInvoices(f: PurchaseFilter): Promise<{ invoices: PurchaseInvoice[]; totals: PurchaseTotals; truncated: boolean }> {
   const w = where(f);
   const [rows, tot] = await Promise.all([
-    pool.query<Row>(`${SELECT} ${w.sql} order by p.invoice_date desc, p.created_at desc limit ${LIST_LIMIT + 1}`, w.args),
-    pool.query(`select count(*)::int n, coalesce(sum(p.subtotal), 0)::float8 sub, coalesce(sum(p.vat_amount), 0)::float8 vat, coalesce(sum(p.total), 0)::float8 total
+    db.query<Row>(`${SELECT} ${w.sql} order by p.invoice_date desc, p.created_at desc limit ${LIST_LIMIT + 1}`, w.args),
+    db.query(`select count(*)::int n, coalesce(sum(p.subtotal), 0)::float8 sub, coalesce(sum(p.vat_amount), 0)::float8 vat, coalesce(sum(p.total), 0)::float8 total
                   from purchase_invoices p join suppliers s on s.id = p.supplier_id ${w.sql}`, w.args),
   ]);
   const t = tot.rows[0];
@@ -66,7 +66,7 @@ export async function listPurchaseInvoices(f: PurchaseFilter): Promise<{ invoice
 }
 
 export async function listSuppliers(): Promise<Supplier[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select s.id, s.name, s.vat_number, (select count(*)::int from purchase_invoices p where p.supplier_id = s.id) invoices
        from suppliers s order by s.name`);
   return rows.map((r) => ({ id: r.id, name: r.name, vatNumber: r.vat_number, invoices: r.invoices }));
@@ -143,8 +143,8 @@ export async function updatePurchaseInvoice(id: string, i: PurchaseInput, userId
 
 /** يحذف الفاتورة ويعيد وصفها (للسجل). المورد يبقى في القائمة لاستخدامه لاحقاً */
 export async function deletePurchaseInvoice(id: string): Promise<string> {
-  const inv = await getInvoice(pool, id);
-  await pool.query(`delete from purchase_invoices where id = $1`, [id]);
+  const inv = await getInvoice(db, id);
+  await db.query(`delete from purchase_invoices where id = $1`, [id]);
   return `${inv.invoiceNumber} · ${inv.supplierName}`;
 }
 
@@ -246,7 +246,7 @@ export async function importPurchaseInvoices(table: string[][], commit: boolean,
     if (seen.has(k)) { report.duplicates.push({ row: i.row, number: i.invoiceNumber, supplier: i.supplierName }); continue; }
     seen.add(k); unique.push(i);
   }
-  const existing = unique.length ? (await pool.query(
+  const existing = unique.length ? (await db.query(
     `select s.vat_number || '|' || p.invoice_number k from purchase_invoices p join suppliers s on s.id = p.supplier_id
       where (s.vat_number, p.invoice_number) in (select * from unnest($1::text[], $2::text[]))`,
     [unique.map((i) => i.supplierVat), unique.map((i) => i.invoiceNumber)])).rows.map((r) => r.k as string) : [];
@@ -258,7 +258,7 @@ export async function importPurchaseInvoices(table: string[][], commit: boolean,
   report.duplicates.sort((a, b) => a.row - b.row);
 
   const vats = [...new Set(fresh.map((i) => i.supplierVat))];
-  const have = new Set(vats.length ? (await pool.query(`select vat_number from suppliers where vat_number = any($1::text[])`, [vats])).rows.map((r) => r.vat_number as string) : []);
+  const have = new Set(vats.length ? (await db.query(`select vat_number from suppliers where vat_number = any($1::text[])`, [vats])).rows.map((r) => r.vat_number as string) : []);
   report.newSuppliers = [...new Map(fresh.filter((i) => !have.has(i.supplierVat)).map((i) => [i.supplierVat, i.supplierName])).values()];
   report.valid = fresh.length;
   report.preview = fresh.slice(0, 50).map((i) => {
@@ -295,7 +295,7 @@ export function filterLabel(f: PurchaseFilter): string {
 
 export async function listForPrint(f: PurchaseFilter): Promise<{ invoices: PurchaseInvoice[]; totals: PurchaseTotals }> {
   const w = where(f);
-  const { rows } = await pool.query<Row>(`${SELECT} ${w.sql} order by p.invoice_date, p.created_at limit 20000`, w.args);
+  const { rows } = await db.query<Row>(`${SELECT} ${w.sql} order by p.invoice_date, p.created_at limit 20000`, w.args);
   const invoices = rows.map(toInvoice);
   return {
     invoices,

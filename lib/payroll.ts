@@ -1,5 +1,4 @@
-import type { PoolClient } from "pg";
-import { pool, pgErrorCode, withTx } from "./db";
+import { db, pgErrorCode, withTx, type Queryable } from "./db";
 import { notifyUser } from "./user-notifications";
 import { HttpError } from "./errors";
 import { round2 } from "./totals";
@@ -21,7 +20,7 @@ const monthEnd = (ym: string) => new Date(Date.UTC(Number(ym.slice(0, 4)), Numbe
 const NOT_FOUND = "الموظف غير موجود (ربما حُذف)";
 const CREDIT_SQL = `kind in (${CREDIT_KINDS.map((k) => `'${k}'`).join(",")})`;
 const MAX_AMOUNT = 10_000_000;
-type Q = Pick<PoolClient, "query">;
+type Q = Queryable;
 /** شهر الحركة: للراتب شهره، ولغيره شهر تاريخها */
 const MONTH_SQL = `to_char(coalesce(p.period, date_trunc('month', p.entry_date)::date), 'YYYY-MM')`;
 const entryMonth = (kind: EntryKind, date: string, period: string | null) => (kind === "salary" && period ? period.slice(0, 7) : date.slice(0, 7));
@@ -30,7 +29,7 @@ export type Actor = { id: string; canApprove: boolean };
 
 /* ---------------- إقفال الشهر ---------------- */
 export async function lockedMonths(): Promise<string[]> {
-  return (await pool.query(`select to_char(period, 'YYYY-MM') m from payroll_months order by period`)).rows.map((r) => r.m);
+  return (await db.query(`select to_char(period, 'YYYY-MM') m from payroll_months order by period`)).rows.map((r) => r.m);
 }
 /** الشهر المقفل: لا تُضاف حركاته ولا تُعدَّل ولا تُحذف إلا بصلاحية الاعتماد */
 async function assertOpen(c: Q, months: string[], actor: Actor) {
@@ -43,18 +42,18 @@ async function assertOpen(c: Q, months: string[], actor: Actor) {
 export async function setMonthLock(month: string, locked: boolean, by: string): Promise<void> {
   if (!isMonth(month)) throw new HttpError(400, "الشهر غير صحيح");
   if (locked) {
-    const pending = Number((await pool.query(
+    const pending = Number((await db.query(
       `select count(*) n from payroll_entries p where p.status = 'pending' and ${MONTH_SQL} = $1`, [month])).rows[0].n);
     if (pending) throw new HttpError(409, `في هذا الشهر إضافي بانتظار الاعتماد (${pending}). اعتمده أو ارفضه قبل الإقفال.`);
-    await pool.query(`insert into payroll_months (period, locked_by) values ($1::date, $2) on conflict (tenant_id, period) do nothing`, [`${month}-01`, by]);
+    await db.query(`insert into payroll_months (period, locked_by) values ($1::date, $2) on conflict (tenant_id, period) do nothing`, [`${month}-01`, by]);
   } else {
-    await pool.query(`delete from payroll_months where period = $1::date`, [`${month}-01`]);
+    await db.query(`delete from payroll_months where period = $1::date`, [`${month}-01`]);
   }
 }
 
 /* ---------------- الإعدادات ---------------- */
 export async function getPayrollSettings(): Promise<PayrollSettings> {
-  const v = (await pool.query(`select value from app_settings where key = 'payroll'`)).rows[0]?.value ?? {};
+  const v = (await db.query(`select value from app_settings where key = 'payroll'`)).rows[0]?.value ?? {};
   const n = (x: unknown, d: number) => (typeof x === "number" && Number.isFinite(x) ? x : d);
   return { cdShiftAllowance: n(v.cdShiftAllowance, DEFAULT_PAYROLL_SETTINGS.cdShiftAllowance), overtimeRate: n(v.overtimeRate, DEFAULT_PAYROLL_SETTINGS.overtimeRate) };
 }
@@ -64,7 +63,7 @@ export async function savePayrollSettings(v: Record<string, unknown>): Promise<P
   const rate = parseAmount(v.overtimeRate as string | number);
   if (!Number.isFinite(rate) || rate < 100 || rate > 500) throw new HttpError(400, "نسبة الإضافي بين 100% و500%");
   const s: PayrollSettings = { cdShiftAllowance: round2(allowance), overtimeRate: round2(rate) };
-  await pool.query(`insert into app_settings (key, value, updated_at) values ('payroll', $1::jsonb, now())
+  await db.query(`insert into app_settings (key, value, updated_at) values ('payroll', $1::jsonb, now())
                     on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now()`, [JSON.stringify(s)]);
   return s;
 }
@@ -82,7 +81,7 @@ const toEmployee = (r: EmpRow): Employee => ({
 export async function listEmployees(month: string): Promise<EmployeeSummary[]> {
   if (!isMonth(month)) throw new HttpError(400, "الشهر غير صحيح");
   const from = `${month}-01`, to = monthEnd(month);
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select ${EMP_COLS},
        coalesce(sum(p.amount) filter (where p.${CREDIT_SQL}), 0)::float8 credited,
        coalesce(sum(p.amount) filter (where not p.${CREDIT_SQL}), 0)::float8 debited,
@@ -105,14 +104,14 @@ export async function listEmployees(month: string): Promise<EmployeeSummary[]> {
 }
 
 export async function getEmployee(id: string): Promise<Employee> {
-  const r = isUuid(id) ? (await pool.query<EmpRow>(`select ${EMP_COLS} from payroll_employees e where e.id = $1`, [id])).rows[0] : null;
+  const r = isUuid(id) ? (await db.query<EmpRow>(`select ${EMP_COLS} from payroll_employees e where e.id = $1`, [id])).rows[0] : null;
   if (!r) throw new HttpError(404, NOT_FOUND);
   return toEmployee(r);
 }
 
 /** حسابات فريق العمل غير المرتبطة بموظف بعد (لإضافتها بأسمائها وأرقامها) */
 export async function teamCandidates(): Promise<{ id: string; name: string; phone: string; jobTitle: string }[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select u.id, coalesce(nullif(u.display_name, ''), u.username) name, coalesce(u.phone, '') phone, coalesce(u.job_title, '') job_title
        from users u where u.active and not exists (select 1 from payroll_employees e where e.user_id = u.id) order by 2`);
   return rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, jobTitle: r.job_title }));
@@ -145,7 +144,7 @@ export function checkEmployeeInput(v: Record<string, unknown>): EmployeeInput {
 const linkTaken = (e: unknown) => { if (pgErrorCode(e) === "23505") throw new HttpError(409, "هذا الحساب مرتبط بموظف آخر"); throw e; };
 
 export async function createEmployee(i: EmployeeInput, by: string): Promise<Employee> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `insert into payroll_employees (user_id, name, job_title, phone, base_salary, housing_allowance, transport_allowance, other_allowance, start_date, notes, created_by)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
     [i.userId, i.name, i.jobTitle, i.phone, i.baseSalary, i.housingAllowance, i.transportAllowance, i.otherAllowance, i.startDate, i.notes, by]).catch(linkTaken);
@@ -154,7 +153,7 @@ export async function createEmployee(i: EmployeeInput, by: string): Promise<Empl
 
 export async function updateEmployee(id: string, i: EmployeeInput): Promise<Employee> {
   await getEmployee(id);
-  await pool.query(
+  await db.query(
     `update payroll_employees set user_id=$2, name=$3, job_title=$4, phone=$5, base_salary=$6, housing_allowance=$7, transport_allowance=$8, other_allowance=$9,
             start_date=$10, notes=$11, active=coalesce($12, active), updated_at=now() where id=$1`,
     [id, i.userId, i.name, i.jobTitle, i.phone, i.baseSalary, i.housingAllowance, i.transportAllowance, i.otherAllowance, i.startDate, i.notes, i.active ?? null]).catch(linkTaken);
@@ -164,9 +163,9 @@ export async function updateEmployee(id: string, i: EmployeeInput): Promise<Empl
 /** يحذف الموظف نهائياً إن لم تكن له حركات، وإلا يُطلب إيقافه (يبقى كشف حسابه) */
 export async function deleteEmployee(id: string): Promise<string> {
   const e = await getEmployee(id);
-  const n = Number((await pool.query(`select count(*) n from payroll_entries where employee_id = $1`, [id])).rows[0].n);
+  const n = Number((await db.query(`select count(*) n from payroll_entries where employee_id = $1`, [id])).rows[0].n);
   if (n > 0) throw new HttpError(409, "للموظف حركات مسجلة، فلا يُحذف. أوقفه بدلاً من ذلك ليبقى كشف حسابه.");
-  await pool.query(`delete from payroll_employees where id = $1`, [id]);
+  await db.query(`delete from payroll_employees where id = $1`, [id]);
   return e.name;
 }
 
@@ -189,9 +188,9 @@ export async function statement(id: string, from?: string, to?: string): Promise
 }> {
   const employee = await getEmployee(id);
   const f = from && isDate(from) ? from : null, t = to && isDate(to) ? to : null;
-  const opening = f ? Number((await pool.query(
+  const opening = f ? Number((await db.query(
     `select coalesce(sum(case when ${CREDIT_SQL} then amount else -amount end), 0)::float8 b from payroll_entries where employee_id = $1 and status = 'approved' and entry_date < $2::date`, [id, f])).rows[0].b) : 0;
-  const { rows } = await pool.query<EntryRow>(
+  const { rows } = await db.query<EntryRow>(
     `select ${ENTRY_COLS} from payroll_entries p where p.employee_id = $1 and ($2::date is null or p.entry_date >= $2::date) and ($3::date is null or p.entry_date <= $3::date)
       order by p.entry_date, p.created_at`, [id, f, t]);
   let bal = opening, credited = 0, debited = 0, paid = 0, hours = 0;
@@ -234,7 +233,7 @@ export function checkEntryInput(v: Record<string, unknown>): EntryInput {
 export async function addEntry(i: EntryInput, actor: Actor, status: EntryStatus = "approved"): Promise<PayrollEntry> {
   const by = actor.id;
   const e = await getEmployee(i.employeeId);
-  await assertOpen(pool, [entryMonth(i.kind, i.date, i.period)], actor);
+  await assertOpen(db, [entryMonth(i.kind, i.date, i.period)], actor);
   const s = await getPayrollSettings();
   let amount = i.amount, hours: number | null = null, rate: number | null = null, hourly: number | null = null, manual = false;
   let period: string | null = null, supportId: string | null = null;
@@ -264,14 +263,14 @@ export async function addEntry(i: EntryInput, actor: Actor, status: EntryStatus 
       amount = amount ?? s.cdShiftAllowance;
       if (!amount) throw new HttpError(400, "حدّد مبلغ بدل المناوبة في إعدادات الرواتب");
       supportId = i.supportId;
-      if (supportId && !(await pool.query(`select 1 from civil_defense_supports where id = $1`, [supportId])).rowCount) throw new HttpError(400, "المساندة غير موجودة");
+      if (supportId && !(await db.query(`select 1 from civil_defense_supports where id = $1`, [supportId])).rowCount) throw new HttpError(400, "المساندة غير موجودة");
       break;
     }
     default:
       if (!amount) throw new HttpError(400, "اكتب المبلغ");
   }
   try {
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `insert into payroll_entries (employee_id, kind, entry_date, period, amount, hours, rate_percent, hourly_rate, manual, support_id, method, note, created_by, status)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id`,
       [e.id, i.kind, i.date, period, amount, hours, rate, hourly, manual, supportId, i.kind === "payment" ? i.method : "", i.note, by, status]);
@@ -362,7 +361,7 @@ export async function updateEntry(id: string, v: Record<string, unknown>, actor:
 
 /* ---------------- اعتماد إضافي المشرفين ---------------- */
 export async function listPendingOvertime(): Promise<PendingOvertime[]> {
-  const { rows } = await pool.query<EntryRow & { employee_name: string }>(
+  const { rows } = await db.query<EntryRow & { employee_name: string }>(
     `select ${ENTRY_COLS}, e.name employee_name from payroll_entries p join payroll_employees e on e.id = p.employee_id
       where p.status = 'pending' order by p.entry_date, p.created_at`);
   return rows.map((r) => ({ ...toEntry(r, 0), employeeName: r.employee_name }));
@@ -403,7 +402,7 @@ export async function accrueSalaries(month: string, by: string): Promise<{ creat
 
 /** مساندات الدفاع المدني (آخر 120 يوماً والقادمة) التي لم يُحتسب بدلها لأي موظف */
 export async function availableSupports(): Promise<SupportOption[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select s.id, to_char(s.shift_date, 'YYYY-MM-DD') date, s.agent, s.center, s.status from civil_defense_supports s
       where s.shift_date >= (now() at time zone 'Asia/Riyadh')::date - 120 and s.status <> 'missed'
         and not exists (select 1 from payroll_entries p where p.support_id = s.id)
@@ -414,14 +413,14 @@ export async function availableSupports(): Promise<SupportOption[]> {
 /* ---------------- راتبي ---------------- */
 /** سجل رواتب المستخدم نفسه (المربوط بحسابه)، أو null */
 export async function employeeIdForUser(userId: string): Promise<string | null> {
-  return (await pool.query(`select id from payroll_employees where user_id = $1`, [userId])).rows[0]?.id ?? null;
+  return (await db.query(`select id from payroll_employees where user_id = $1`, [userId])).rows[0]?.id ?? null;
 }
 
 /* ---------------- إضافي المشرف لفريقه (بالساعات، بلا مبالغ) ---------------- */
 export type TeamMember = { id: string; name: string; jobTitle: string };
 /** موظفو الرواتب الفعّالون في الفرق التي يشرف عليها المستخدم (عدا نفسه) */
 export async function supervisedEmployees(userId: string): Promise<TeamMember[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select distinct e.id, e.name, e.job_title from payroll_employees e
        join work_team_members m on m.user_id = e.user_id join work_teams t on t.id = m.team_id
       where t.supervisor_id = $1 and e.active and e.user_id <> $1 order by e.name`, [userId]);
@@ -430,7 +429,7 @@ export async function supervisedEmployees(userId: string): Promise<TeamMember[]>
 /** ما سجّله المشرف: الوقت والحالة فقط (لا مبالغ) */
 export type TeamOvertime = { id: string; employeeId: string; employeeName: string; date: string; hours: number; note: string; status: EntryStatus; month: string; locked: boolean };
 export async function supervisorOvertime(userId: string): Promise<TeamOvertime[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select p.id, p.employee_id, e.name, to_char(p.entry_date, 'YYYY-MM-DD') d, p.hours::float8 hours, p.note, p.status, ${MONTH_SQL} as month,
             exists (select 1 from payroll_months m where m.period = date_trunc('month', p.entry_date)::date) as locked
        from payroll_entries p join payroll_employees e on e.id = p.employee_id
@@ -453,7 +452,7 @@ async function assertSupervises(userId: string, employeeId: string) {
 }
 /** يبلّغ من يعتمد الرواتب بإضافي جديد ينتظره */
 async function notifyApprovers(title: string, refId: string, actorId: string) {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select u.id from users u join roles r on r.id = u.role_id where u.active and u.id <> $1 and (r.is_admin or 'payroll.approve' = any(r.permissions))`, [actorId]);
   await Promise.all(rows.map((u) => notifyUser({ userId: u.id, kind: "payroll.pending", refId, actorId, title, href: "/finance/payroll" }).catch(() => {})));
 }

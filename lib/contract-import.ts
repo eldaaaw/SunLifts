@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { reconcileContractElevators } from "./assets";
 import { nameKey, readImportFile, type ImportRow, type PaidSpec, type RowError } from "./contract-import-format";
 import { billableOf } from "./tracking-labels";
@@ -28,14 +27,14 @@ const CONTRACT_TITLE = "عقد صيانة مصاعد سنوي";
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 /** أقدم سجل لكل مفتاح اسم (لو تكرر الاسم نفسه بتهجئتين قديماً، يُربط بالأقدم) */
-async function nameIndex(q: PoolClient | typeof pool, table: "clients" | "agents") {
+async function nameIndex(q: Queryable, table: "clients" | "agents") {
   const { rows } = await q.query<{ id: string; name: string }>(`select id, name from ${table} order by created_at, id`);
   const m = new Map<string, string>();
   for (const r of rows) { const k = nameKey(r.name); if (k && !m.has(k)) m.set(k, r.id); }
   return m;
 }
 
-async function plan(q: PoolClient | typeof pool, text: string, canCreateAgents: boolean): Promise<Plan> {
+async function plan(q: Queryable, text: string, canCreateAgents: boolean): Promise<Plan> {
   const { rows, errors, missing } = readImportFile(text);
   const empty = { rows: 0, imported: 0, skipped: [], newClients: [], newAgents: [], todo: [], clientIds: new Map(), agentIds: new Map() };
   // رأس ناقص، أو لا سطر صالح: الأخطاء وحدها (أو «لا توجد عقود» إن كان الملف رأساً فقط)
@@ -76,7 +75,7 @@ const strip = (p: Plan): ImportSummary => ({ rows: p.rows, imported: p.imported,
 
 /** معاينة بلا حفظ: ما سيُستورد وما سيُنشأ والأخطاء */
 export async function previewImport(text: string, canCreateAgents: boolean): Promise<ImportSummary> {
-  return strip(await plan(pool, text, canCreateAgents));
+  return strip(await plan(db, text, canCreateAgents));
 }
 
 /** الاستيراد الفعلي. يعيد الملخص؛ إن وُجدت أخطاء لا يُحفظ شيء (imported = 0) */
@@ -162,6 +161,6 @@ export async function commitImport(text: string, canCreateAgents: boolean, by: s
     return { ...strip(p), elevatorReview };
   });
   // الزيارات الدورية للعقود الفعّالة السارية (كما بعد اعتماد أي عقد)
-  if (result.imported > 0) await pool.query("select generate_monthly_visits()");
+  if (result.imported > 0) await db.query("select generate_monthly_visits()");
   return result;
 }

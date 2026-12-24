@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { BUILDING_DISPLAY, ELEVATOR_ORDER } from "./assets";
 import { HttpError } from "./errors";
 import { can, type SessionUser } from "./permissions";
@@ -26,7 +26,7 @@ const day = (d: unknown) => (d ? new Date(d as string).toISOString().slice(0, 10
 export async function elevatorDetails(elevatorId: string, rootId: string, me: SessionUser): Promise<ElevatorDetails> {
   if (!isUuid(elevatorId) || !isUuid(rootId)) throw new HttpError(404, "المصعد غير موجود");
   // المصعد ضمن مصاعد العقد، ورقمه ترتيبه بينها
-  const { rows: list } = await pool.query(
+  const { rows: list } = await db.query(
     `select e.id, e.serial_number, e.name_or_number, e.type, e.floors, e.notes, ${BUILDING_DISPLAY} as b_name, b.address as b_address
        from contract_elevators_link l join elevators e on e.id = l.elevator_id join buildings b on b.id = e.building_id
       where l.contract_root_id = $1 order by ${ELEVATOR_ORDER}`, [rootId]);
@@ -36,10 +36,10 @@ export async function elevatorDetails(elevatorId: string, rootId: string, me: Se
 
   const [visits, tickets] = await Promise.all([
     can(me, "visits.view")
-      ? pool.query(`select id, scheduled_date, status, checklist, elevator_ids from monthly_visits where contract_root_id = $1 order by scheduled_date desc limit 24`, [rootId])
+      ? db.query(`select id, scheduled_date, status, checklist, elevator_ids from monthly_visits where contract_root_id = $1 order by scheduled_date desc limit 24`, [rootId])
       : null,
     can(me, "tickets.view") || can(me, "quotes.view")
-      ? pool.query(`select id, number, status, priority, description, created_at, quote_root_id from tickets where elevator_id = $1 order by created_at desc limit 50`, [elevatorId])
+      ? db.query(`select id, number, status, priority, description, created_at, quote_root_id from tickets where elevator_id = $1 order by created_at desc limit 50`, [elevatorId])
       : null,
   ]);
 
@@ -47,7 +47,7 @@ export async function elevatorDetails(elevatorId: string, rootId: string, me: Se
   if (can(me, "quotes.view") && tickets) {
     const roots = tickets.rows.filter((t) => t.quote_root_id);
     if (roots.length) {
-      const { rows } = await pool.query(
+      const { rows } = await db.query(
         `select distinct on (d.root_id) d.root_id, d.id, d.serial_number, d.total, d.issue_date, coalesce(qt.status, 'prepared') as status
            from documents d left join quote_tracking qt on qt.root_id = d.root_id
           where d.root_id = any($1::uuid[]) order by d.root_id, (d.status = 'confirmed') desc, d.revision desc`, [roots.map((t) => t.quote_root_id)]);
@@ -80,6 +80,6 @@ export async function elevatorDetails(elevatorId: string, rootId: string, me: Se
 export async function setElevatorNotes(id: string, notes: string): Promise<void> {
   if (!isUuid(id)) throw new HttpError(404, "المصعد غير موجود");
   const text = notes.slice(0, 4000);
-  const r = await pool.query(`update elevators set notes = $2 where id = $1`, [id, text]);
+  const r = await db.query(`update elevators set notes = $2 where id = $1`, [id, text]);
   if (!r.rowCount) throw new HttpError(404, "المصعد غير موجود (ربما حُذف)");
 }

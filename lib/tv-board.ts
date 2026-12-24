@@ -1,5 +1,5 @@
-import { randomInt, timingSafeEqual } from "node:crypto";
-import { pool } from "./db";
+import { randomInt } from "node:crypto";
+import { db, unbound } from "./db";
 import { LIVE_VISIT } from "./visits";
 import { openTickets } from "./tickets-db";
 import { TICKET_LABEL } from "./tickets";
@@ -9,11 +9,9 @@ import { hijriLabel } from "./support-shift";
 
 /**
  * شاشة المكتب (لوحة جدارية بلا دخول): الرابط يحمل رمزاً سرياً قصيراً (?k=X8B9A2KP) بدل الجلسة، فلا يراها إلا من أُعطي الرابط.
- * الرمز في app_settings ويُنشأ عند أول نسخ من صفحة الإدارة؛ «رابط جديد» يبدّله فيتوقف الرابط القديم فوراً.
- * البيانات المعروضة تشغيلية فقط (لا أرقام مالية ولا أسماء مناديب).
+ * الرمز في tv_links (صف لكل مستأجر، ترحيل 002) ويُنشأ عند أول نسخ من صفحة الإدارة؛ «رابط جديد» يبدّله فيتوقف القديم فوراً.
+ * الرمز يحدد المستأجر (tenant_by_tv_code)، فتُعرض بياناته وحدها. البيانات تشغيلية فقط (لا أرقام مالية ولا أسماء مناديب).
  */
-const KEY = "tv_board_token";
-
 // 8 خانات من 31 حرفاً ورقماً لا يلتبس بعضها ببعض على شاشة التلفاز (بلا 0/O ولا 1/I/L): نحو 850 مليار احتمال،
 // فالتخمين بألف محاولة في الثانية يحتاج في المتوسط أكثر من 13 سنة. الحروف الصغيرة والمسافات والشرطات تُقبل عند الكتابة باليد
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -22,35 +20,33 @@ const CODE = new RegExp(`^[${ALPHABET}]{${TV_CODE_LENGTH}}$`);
 const newCode = () => Array.from({ length: TV_CODE_LENGTH }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
 export const normalizeTvCode = (k: string | null | undefined) => (k ?? "").toUpperCase().replace(/[\s-]/g, "");
 
-/** الرمز الحالي. المفتاح الطويل القديم (قبل الرموز القصيرة) لا يُعد صالحاً، ويُستبدل به رمز قصير عند أول نسخ */
+/** رمز مستأجر الطلب الحالي (أو يُنشأ عند create) */
 export async function tvToken(create = false): Promise<string | null> {
-  const t = (await pool.query(`select value #>> '{}' as t from app_settings where key = $1`, [KEY])).rows[0]?.t as string | undefined;
+  const t = (await db.query(`select code from tv_links`)).rows[0]?.code as string | undefined;
   if (t && CODE.test(t)) return t;
   if (!create) return null;
-  // where: طلبان متزامنان يحصلان على الرمز نفسه (الثاني لا يبدّل رمزاً قصيراً كتبه الأول)
-  const r = await pool.query(
-    `insert into app_settings (key, value) values ($1, to_jsonb($2::text))
-     on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now() where app_settings.value #>> '{}' !~ $3
-     returning value #>> '{}' as t`, [KEY, newCode(), CODE.source]);
-  return r.rows[0]?.t ?? tvToken();
+  // do nothing: طلبان متزامنان يحصلان على الرمز نفسه (الثاني لا يبدّل ما كتبه الأول)
+  await db.query(`insert into tv_links (code) values ($1) on conflict (tenant_id) do nothing`, [newCode()]);
+  return tvToken();
 }
 
 export async function rotateTvToken(): Promise<string> {
-  return (await pool.query(
-    `insert into app_settings (key, value) values ($1, to_jsonb($2::text)) on conflict (tenant_id, key) do update set value = excluded.value, updated_at = now() returning value #>> '{}' as t`,
-    [KEY, newCode()])).rows[0].t;
+  return (await db.query(
+    `insert into tv_links (code) values ($1) on conflict (tenant_id) do update set code = excluded.code, updated_at = now() returning code`,
+    [newCode()])).rows[0].code;
 }
 
 /**
- * يتحقق من الرمز. الخاطئ يتأخر رده قليلاً فيبطؤ التخمين. لا قفل لكل عنوان: التطبيق منشور مباشرة على المنفذ 3000،
- * فعنوان المرسل في الترويسات (x-forwarded-for) يُزوَّر، والقفل به كان سيسمح بقفل شاشة التلفاز نفسها عمداً.
+ * مستأجر الرمز، أو null. الخاطئ يتأخر رده قليلاً فيبطؤ التخمين. لا قفل لكل عنوان: عنوان المرسل قد يُزوَّر،
+ * والقفل به كان سيسمح بقفل شاشة التلفاز نفسها عمداً.
  */
 const WRONG_DELAY_MS = 750;
-export async function tvCodeValid(raw: string | undefined | null): Promise<boolean> {
-  const t = await tvToken(), k = normalizeTvCode(raw);
-  if (t && k.length === t.length && timingSafeEqual(Buffer.from(t), Buffer.from(k))) return true;
+export async function tvTenant(raw: string | undefined | null): Promise<string | null> {
+  const k = normalizeTvCode(raw);
+  const t = CODE.test(k) ? ((await unbound.query(`select tenant_by_tv_code($1) as t`, [k])).rows[0]?.t as string | null) : null;
+  if (t) return t;
   await new Promise((r) => setTimeout(r, WRONG_DELAY_MS));
-  return false;
+  return null;
 }
 
 export type BoardKind = "ticket" | "support" | "visit" | "inspection" | "install";
@@ -96,7 +92,7 @@ const areaOf = (loc: string | null | undefined) => (loc ?? "").split(/\s+[—–
 
 export async function boardData(today: string): Promise<BoardData> {
   // الزيارات: اليوم (كل حالاتها) والمتأخرة هذا الشهر (ما زالت مجدولة وفات موعدها). المجدولة لعقد غير فعّال أو «معاملة فقط» لا تُعرض (كاللوحة)
-  const visitsQ = pool.query(
+  const visitsQ = db.query(
     `select v.id, v.site_name, v.status, v.scheduled_date::text as day, d.project_location
        from monthly_visits v
        left join lateral (select project_location from documents where root_id = v.contract_root_id and status = 'confirmed' order by revision desc limit 1) d on true
@@ -104,14 +100,14 @@ export async function boardData(today: string): Promise<BoardData> {
         and ${LIVE_VISIT}
       order by v.scheduled_date, v.site_name`, [today]);
   // المعاينات المجدولة لليوم أو الفائتة ولم تُنفذ بعد
-  const inspQ = pool.query(
+  const inspQ = db.query(
     `select id, status, coalesce(nullif(client->>'name', ''), 'عميل') as name, project_location,
             to_char(scheduled_at at time zone 'Asia/Riyadh', 'YYYY-MM-DD') as day
        from inspections
       where status = 'scheduled' and scheduled_at is not null and to_char(scheduled_at at time zone 'Asia/Riyadh', 'YYYY-MM-DD') <= $1
       order by scheduled_at`, [today]);
   // التركيبات الجارية: عرض معمَّد أو منفَّذ بدأ تنفيذه ولم يكتمل (متوسط بنوده القائمة أقل من 100)، بزيارة تركيبه اليوم إن وُجدت
-  const installQ = pool.query(
+  const installQ = db.query(
     `select e.quote_root_id as id, cl.name as client, d.project_location, x.avg, x.failed,
             exists (select 1 from execution_visits v where v.quote_root_id = e.quote_root_id and v.visit_date = $1::date and v.status = 'scheduled') as visit_today
        from executions e

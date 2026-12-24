@@ -1,5 +1,4 @@
-import { pool } from "./db";
-import type { PoolClient } from "pg";
+import { db, type Queryable } from "./db";
 import { HttpError } from "./errors";
 
 /** unitPrice = سعر البيع، unitCost = سعر الشراء/التكلفة (null = غير محدد) */
@@ -36,11 +35,11 @@ function clean(i: Partial<{ description: string; unit: string; unitPrice: number
 /** عرض سعر مورد لبند (supplier_catalog_items): السعر null = مرتبط بلا تسعير، فلا يدخل في نطاق السعر */
 export type SupplierQuote = { supplierId: string; supplierName: string; price: number | null; notes: string };
 export type SupplierQuoteInput = { supplierId: string; price: number | null; notes?: string };
-type Q = Pick<PoolClient, "query">;
+type Q = Queryable;
 
 /** أسعار الموردين لكل بند (لصفحة المكتبة فقط: أسعار شراء داخلية، لا تصل لمحرر عروض الأسعار) */
 export async function listSupplierQuotes(): Promise<Record<string, SupplierQuote[]>> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select s.catalog_item_id, s.contact_id, s.price, s.notes, e.name, e.company
        from supplier_catalog_items s join external_contacts e on e.id = s.contact_id and e.kind = 'supplier'
       order by s.price nulls last, e.name`);
@@ -77,22 +76,22 @@ export async function setSupplierQuotes(q: Q, itemId: string, quotes: SupplierQu
 
 /** تتبع البند: عدد عروض الأسعار (غير القديمة: المعتمدة والمسودات) التي فيها سطر من هذا البند */
 export async function catalogUsage(): Promise<Record<string, number>> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.catalog_item_id, count(distinct d.root_id)::int as n from document_items i join documents d on d.id = i.document_id
       where i.catalog_item_id is not null and d.doc_type = 'quote' and d.status <> 'superseded' group by i.catalog_item_id`);
   return Object.fromEntries(rows.map((r) => [r.catalog_item_id, r.n]));
 }
 
 export async function listCatalog(): Promise<CatalogItem[]> {
-  const { rows } = await pool.query(`select * from catalog_items order by (category is null or category = ''), category, description`);
+  const { rows } = await db.query(`select * from catalog_items order by (category is null or category = ''), category, description`);
   return rows.map(map);
 }
-export async function createCatalogItem(i: { description: string; unit?: string; unitPrice: number; unitCost?: number | null; category?: string }, q: Q = pool): Promise<CatalogItem> {
+export async function createCatalogItem(i: { description: string; unit?: string; unitPrice: number; unitCost?: number | null; category?: string }, q: Q = db): Promise<CatalogItem> {
   const c = clean(i, false);
   const { rows } = await q.query(`insert into catalog_items (description, unit, unit_price, unit_cost, category) values ($1,$2,$3,$4,$5) returning *`, [c.description, c.unit, c.unitPrice, c.unitCost ?? null, i.category?.trim().slice(0, 60) || null]);
   return map(rows[0]);
 }
-export async function updateCatalogItem(id: string, i: Partial<{ description: string; unit: string; unitPrice: number; unitCost: number | null; category: string }>, q: Q = pool): Promise<CatalogItem> {
+export async function updateCatalogItem(id: string, i: Partial<{ description: string; unit: string; unitPrice: number; unitCost: number | null; category: string }>, q: Q = db): Promise<CatalogItem> {
   const cur = (await q.query(`select * from catalog_items where id = $1 for update`, [id])).rows[0];
   if (!cur) throw new HttpError(404, "البند غير موجود");
   const c = clean(i, true);
@@ -103,6 +102,6 @@ export async function updateCatalogItem(id: string, i: Partial<{ description: st
   return map(rows[0]);
 }
 export async function deleteCatalogItem(id: string): Promise<void> {
-  const r = await pool.query(`delete from catalog_items where id = $1`, [id]);
+  const r = await db.query(`delete from catalog_items where id = $1`, [id]);
   if (!r.rowCount) throw new HttpError(404, "البند غير موجود");
 }

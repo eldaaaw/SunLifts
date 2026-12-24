@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import type { Specialty } from "./specialty";
 
 /**
@@ -10,7 +10,7 @@ export type TeamMember = { id: string; name: string; role: string; jobTitle: str
 export const ONLINE_WINDOW_MIN = 10;
 
 export async function listTeam(): Promise<TeamMember[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select u.id, u.display_name, r.name as role, u.job_title, u.specialty, u.phone,
             coalesce((select max(s.last_seen_at) from sessions s where s.user_id = u.id and s.expires_at > now()) > now() - ($1 || ' minutes')::interval, false) as online,
             (select count(*)::int from monthly_visits v where v.completed_by = u.id and v.status in ('completed_clear', 'completed_notes')) as visits_done,

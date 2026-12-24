@@ -1,5 +1,4 @@
-import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { todayRiyadh } from "./dates";
 
 /**
@@ -34,7 +33,7 @@ export function visitDate(serviceMonth: string, day: number): string {
 }
 const dayOf = (i: number, n: number) => 1 + Math.floor((i * 28) / n);
 
-async function plan(q: PoolClient | typeof pool) {
+async function plan(q: Queryable) {
   const targets = (await q.query<Target>(TARGETS)).rows;
   const days = new Map(targets.map((t, i) => [t.root_id, dayOf(i, targets.length)]));
   const today = todayRiyadh();
@@ -54,7 +53,7 @@ async function plan(q: PoolClient | typeof pool) {
 
 /** معاينة بلا حفظ: عدد العقود والزيارات التي ستُنقل */
 export async function previewRedistribution(): Promise<RedistributionResult> {
-  const p = await plan(pool);
+  const p = await plan(db);
   return { contracts: p.targets.length, visits: p.moves.length, days: [...p.days.values()] };
 }
 

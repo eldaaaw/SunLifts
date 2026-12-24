@@ -1,6 +1,5 @@
 import { randomUUID } from "crypto";
-import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { allocateSerial, revisionSerial } from "./serial";
 import { reconcileContractElevators } from "./assets";
 import { PHONE_KEY_SQL, phoneKey } from "./phone";
@@ -11,7 +10,7 @@ import { agreementDayLabel, toDateStr, todayRiyadh } from "./dates";
 import { contractEnd } from "./clause-text";
 import { requireCompanyIdentity } from "./company";
 
-type Q = Pick<PoolClient, "query">; // يقبل pool أو client داخل معاملة
+type Q = Queryable; // يقبل db أو client داخل معاملة
 
 export { HttpError } from "./errors";
 import { HttpError } from "./errors";
@@ -22,7 +21,7 @@ import { getQuoteTracking, upsertQuoteTracking } from "./quote-tracking";
 /* ------------------------------------------------------------------ */
 /* قراءة وثيقة كاملة بالشكل الذي تحتاجه المعاينة والـ PDF              */
 /* ------------------------------------------------------------------ */
-export async function loadSettings(q: Q = pool): Promise<Settings> {
+export async function loadSettings(q: Q = db): Promise<Settings> {
   const { rows } = await q.query(`select * from company_settings where id = 1`);
   const s = rows[0];
   return {
@@ -56,7 +55,7 @@ const dateOnly = toDateStr;
 const commissionOf = (r: { agent_id: string; percent: string | null; fixed_amount: string | null }) =>
   r.fixed_amount != null ? { agentId: r.agent_id, fixedAmount: Number(r.fixed_amount) } : { agentId: r.agent_id, percent: Number(r.percent) };
 
-export async function loadDocument(id: string, q: Q = pool): Promise<DocumentData | null> {
+export async function loadDocument(id: string, q: Q = db): Promise<DocumentData | null> {
   const { rows } = await q.query(
     `select d.*, c.name c_name, c.vat_number c_vat, c.address c_addr,
             c.contact_person c_contact, c.phone c_phone, c.email c_email
@@ -277,7 +276,7 @@ export async function confirmDocument(id: string): Promise<{ id: string; serialN
     if (doc.doc_type === "contract") await reconcileContractElevators(doc.root_id, c, "strict");
     return { id, serialNumber: serial };
   });
-  await pool.query('select generate_monthly_visits()');
+  await db.query('select generate_monthly_visits()');
   return result;
 }
 
@@ -344,8 +343,8 @@ export async function renewContract(id: string, userId?: string): Promise<{ id: 
   const src = await loadDocument(id);
   if (!src || src.docType !== "contract") throw new HttpError(404, "العقد غير موجود");
   if (src.status !== "confirmed") throw new HttpError(409, "يُجدَّد العقد المعتمد فقط (افتح النسخة الحالية)");
-  const rootId = (await pool.query(`select root_id from documents where id = $1`, [id])).rows[0].root_id as string;
-  const prior = (await pool.query(
+  const rootId = (await db.query(`select root_id from documents where id = $1`, [id])).rows[0].root_id as string;
+  const prior = (await db.query(
     `select (select x.id from documents x where x.root_id = r.id order by (x.status = 'confirmed') desc, x.revision desc limit 1) as id
        from documents r where r.renewal_of_contract_id = $1 and r.id = r.root_id limit 1`, [rootId])).rows[0];
   if (prior?.id) return { id: prior.id, existing: true };
@@ -371,13 +370,13 @@ export async function renewContract(id: string, userId?: string): Promise<{ id: 
 /** سلسلة التجديد: العقد الذي جدّده هذا العقد، والعقد الذي جُدِّد به (النسخة الحالية لكل منهما) */
 export async function renewalLinks(rootId: string): Promise<{ renews: { docId: string; serial: string | null } | null; renewedBy: { docId: string; serial: string | null; draft: boolean } | null }> {
   const cur = (root: string) => `(select x.id from documents x where x.root_id = ${root} order by (x.status = 'confirmed') desc, x.revision desc limit 1)`;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select (select ${cur("r.renewal_of_contract_id")} from documents r where r.id = $1) as renews_doc,
             (select r2.id from documents r2 where r2.renewal_of_contract_id = $1 and r2.id = r2.root_id limit 1) as renewed_root`, [rootId]);
   const r = rows[0];
-  const doc = async (docId: string | null) => docId ? (await pool.query(`select id, serial_number, status from documents where id = $1`, [docId])).rows[0] : null;
+  const doc = async (docId: string | null) => docId ? (await db.query(`select id, serial_number, status from documents where id = $1`, [docId])).rows[0] : null;
   const a = await doc(r?.renews_doc ?? null);
-  const bRoot = r?.renewed_root ? (await pool.query(`select ${cur("$1::uuid")} as id`, [r.renewed_root])).rows[0].id : null;
+  const bRoot = r?.renewed_root ? (await db.query(`select ${cur("$1::uuid")} as id`, [r.renewed_root])).rows[0].id : null;
   const b = await doc(bRoot);
   return {
     renews: a ? { docId: a.id, serial: a.serial_number } : null,

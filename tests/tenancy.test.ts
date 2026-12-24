@@ -64,7 +64,10 @@ test("every data table carries tenant_id (not null, FK, index) and the isolation
     if (!col || col.is_nullable !== "NO" || !/insert_tenant_id\(\)/.test(col.column_default ?? "") || !pol || !/current_tenant_id\(\)/.test(pol.qual) || !fk) missing.push(t);
   }
   assert.deepEqual(missing, []);
-  for (const t of GLOBAL) assert.equal((await q(`select 1 from information_schema.columns where table_name = $1 and column_name = 'tenant_id'`, [t])).rowCount, 0, t);
+  for (const t of GLOBAL.filter((x) => x !== "sessions")) assert.equal((await q(`select 1 from information_schema.columns where table_name = $1 and column_name = 'tenant_id'`, [t])).rowCount, 0, t);
+  // sessions is global (read before the tenant is known) but records its tenant, tied to the user by a composite FK
+  assert.equal((await q(`select is_nullable from information_schema.columns where table_name = 'sessions' and column_name = 'tenant_id'`)).rows[0].is_nullable, "NO");
+  assert.equal((await q(`select 1 from pg_policies where tablename = 'sessions'`)).rowCount, 0);
   const views = (await q(`select relname, reloptions from pg_class where relnamespace = 'public'::regnamespace and relkind = 'v' order by 1`)).rows;
   assert.ok(views.length >= 3 && views.every((v) => (v.reloptions ?? []).includes("security_invoker=true")), "views run as the caller");
 });
@@ -72,7 +75,7 @@ test("every data table carries tenant_id (not null, FK, index) and the isolation
 test("every foreign key between tenant tables is composite: a row cannot reference another tenant's row, even with a valid UUID", async () => {
   const single = (await q(`select conrelid::regclass::text t, conname from pg_constraint where contype = 'f' and connamespace = 'public'::regnamespace
                              and array_length(conkey, 1) = 1 and confrelid <> 'tenants'::regclass`)).rows.map((r) => r.t);
-  assert.deepEqual(single, ["sessions"], "only the global sessions table keeps a single-column FK (to users)");
+  assert.deepEqual(single, [], "no single-column FK between tenant data (sessions -> users is composite too)");
   const clientA = (await ownerIn(A, `insert into clients (name) values ('عميل أ') returning id`)).rows[0].id;
   await assert.rejects(ownerIn(B, `insert into buildings (client_id, name) values ($1, 'مبنى')`, [clientA]), /foreign key/, "B cannot attach a building to A's client");
   const building = (await ownerIn(A, `insert into buildings (client_id, name) values ($1, 'مبنى')`, [clientA]));

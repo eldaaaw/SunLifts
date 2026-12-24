@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { loadSettings } from "@/lib/documents";
 import { ContractBuilder, type ClientLite } from "@/components/contract-builder";
 import { AppShell } from "@/components/app-shell";
@@ -38,7 +38,7 @@ export default async function NewDocumentPage({ searchParams }: { searchParams: 
   if (ticketId && /^[0-9a-f-]{36}$/i.test(ticketId)) {
     await pageGuard("tickets.view");
     if (type !== "quote") notFound();
-    const t = (await pool.query(
+    const t = (await db.query(
       `select t.id, t.number, t.client_id, t.location, t.quote_root_id,
               (select id from documents x where x.root_id = t.contract_root_id order by (x.status = 'confirmed') desc, x.revision desc limit 1) as contract_doc,
               (select id from documents x where x.root_id = t.quote_root_id order by (x.status = 'confirmed') desc, x.revision desc limit 1) as quote_doc
@@ -55,7 +55,7 @@ export default async function NewDocumentPage({ searchParams }: { searchParams: 
     canAny(me, LIBRARY_VIEW) ? listCatalog() : Promise.resolve([]),
     listOptions(),
     listUnits(),
-    pool.query(`select id, name, vat_number, address, contact_person, phone, email from clients order by name`),
+    db.query(`select id, name, vat_number, address, contact_person, phone, email from clients order by name`),
   ]);
   const clients: ClientLite[] = rows.map((r) => ({
     id: r.id, name: r.name, vatNumber: r.vat_number ?? "", address: r.address ?? "",
@@ -64,7 +64,7 @@ export default async function NewDocumentPage({ searchParams }: { searchParams: 
   // عرض سعر جديد لعقد موجود: نأخذ عميل العقد وموقعه ونربط العرض به
   let prefill: { client?: ClientLite; projectLocation: string; contractRootId: string; contractLabel: string; visitId?:string; ticketId?: string; ticketNumber?: number } | undefined;
   if (type === "quote" && contract && /^[0-9a-f-]{36}$/i.test(contract)) {
-    const c = (await pool.query(
+    const c = (await db.query(
       `select d.root_id, d.project_location, cl.id, cl.name, cl.vat_number, cl.address, cl.contact_person, cl.phone, cl.email
          from documents d join clients cl on cl.id = d.client_id where d.id = $1 and d.doc_type = 'contract'`, [contract])).rows[0];
     if (c) {

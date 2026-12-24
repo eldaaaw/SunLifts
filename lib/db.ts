@@ -1,42 +1,109 @@
-import { Pool, types, type PoolClient } from "pg";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Pool, types, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 
 // نوع date يعود كنص "2026-09-10" كما هو. الافتراضي يحوّله إلى Date بمنتصف الليل المحلي،
 // فيظهر يوماً سابقاً على خادم بتوقيت الرياض عند toISOString().
 types.setTypeParser(1082, (v: string) => v);
 
-// Pool واحد مشترك (يُحفظ على globalThis لتفادي تكراره عند Hot Reload في التطوير)
-const g = globalThis as unknown as { __pool?: Pool };
 /**
- * SSL لقواعد البيانات المُدارة (Supabase وغيرها):
+ * الاتصال بالقاعدة مع عزل المستأجرين (Phase 4A):
+ *  - db.query وwithTx: كل استعلام داخل معاملة تضبط app.tenant_id لها وحدها (set_config(…, true))، فلا ينتقل سياق
+ *    مستأجر عبر اتصالات الـ Pool المشتركة. سياسات RLS في القاعدة تقصر الصفوف عليه (tenant_isolation).
+ *  - المستأجر: withTenant(id, fn) صريحاً (المهام والسكربتات والاختبارات والروابط العامة)، وإلا من الطلب الحالي
+ *    (جلسة المستخدم أو مولّد PDF بالمفتاح الداخلي، lib/request-tenant.ts). بلا أيهما: خطأ، لا استعلام بلا مستأجر.
+ *  - unbound: بلا مستأجر، للجداول العامة (sessions، auth_throttle) ودوال البحث قبل معرفة المستأجر ولفحص الصحة فقط.
+ *    تحت RLS المفروض (الخطوة 3) لا يرى شيئاً من جداول المستأجرين.
+ */
+const g = globalThis as unknown as { __pool?: Pool; __tenantAls?: AsyncLocalStorage<{ tenantId: string }> };
+/**
+ * SSL لقواعد البيانات المُدارة:
  *  - DATABASE_CA   : شهادة المزوّد (PEM) => تشفير + تحقق كامل (الأفضل)
  *  - DATABASE_SSL=true : تشفير بدون التحقق من الشهادة (أسهل، وكافٍ للبداية)
  * مهم: لا تضع sslmode=... في DATABASE_URL، فهي تتجاوز هذه الإعدادات.
  */
-const ssl = process.env.DATABASE_CA
-  ? { ca: process.env.DATABASE_CA, rejectUnauthorized: true }
-  : process.env.DATABASE_SSL === "true"
-    ? { rejectUnauthorized: false }
-    : undefined;
+function rawPool(): Pool {
+  if (g.__pool) return g.__pool;
+  const ssl = process.env.DATABASE_CA
+    ? { ca: process.env.DATABASE_CA, rejectUnauthorized: true }
+    : process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined;
+  // يُنشأ عند أول استعمال (لا عند الاستيراد)، فيُقرأ DATABASE_URL بعد ضبطه (السكربتات والاختبارات)
+  return (g.__pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl, max: 10 }));
+}
+const als = (g.__tenantAls ??= new AsyncLocalStorage<{ tenantId: string }>());
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const pool = (g.__pool ??= new Pool({ connectionString: process.env.DATABASE_URL, ssl, max: 10 }));
-
-/** ما يُنفَّذ عليه الاستعلام: الـ Pool نفسه أو اتصال داخل معاملة (كلاهما يملك query بالتوقيع نفسه) */
-export type Queryable = Pick<PoolClient, "query">;
+/** ما يُنفَّذ عليه الاستعلام: db نفسه أو اتصال داخل معاملة */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Queryable = { query<R extends QueryResultRow = any>(text: string, values?: unknown[]): Promise<QueryResult<R>> };
 /** رمز خطأ PostgreSQL (23505 تكرار، 23503 مرجع مفقود، 42P01 جدول غير موجود…) من خطأ مجهول النوع */
 export const pgErrorCode = (e: unknown): string | undefined => (e as { code?: string } | null | undefined)?.code;
 
-/** ينفّذ دالة داخل معاملة (Transaction) مع commit/rollback تلقائي. */
-export async function withTx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
+export class TenantUnboundError extends Error {
+  constructor() { super("No tenant is bound for this database access (use withTenant or a signed-in request)"); }
+}
+
+/** ينفّذ fn ومستأجرها tenantId صريحاً (يغلب سياق الطلب) */
+export function withTenant<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  if (!UUID.test(tenantId)) throw new Error("withTenant: invalid tenant id");
+  return als.run({ tenantId }, fn);
+}
+/** المستأجر الحالي: الصريح، وإلا من الطلب (الجلسة أو المفتاح الداخلي)، وإلا خطأ */
+export async function requireTenantId(): Promise<string> {
+  const explicit = als.getStore()?.tenantId;
+  if (explicit) return explicit;
+  const { requestTenantId } = await import("./request-tenant");
+  const t = await requestTenantId();
+  if (!t) throw new TenantUnboundError();
+  return t;
+}
+/** المستأجر الحالي إن وُجد (للعرض قبل الدخول)، بلا خطأ */
+export async function optionalTenantId(): Promise<string | null> {
+  try { return await requireTenantId(); } catch (e) { if (e instanceof TenantUnboundError) return null; throw e; }
+}
+
+async function bound<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  const tenantId = await requireTenantId();
+  const client = await rawPool().connect();
+  try {
+    // المعرّف تحقق شكله (UUID) فيُضمَّن حرفياً: طلب واحد للبدء والضبط
+    await client.query(`begin; select set_config('app.tenant_id', '${tenantId}', true)`);
+    const result = await fn(client);
+    await client.query("commit");
+    return result;
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** استعلام في مستأجر الطلب/السياق */
+export const db: Queryable = { query: (text, values) => bound((c) => c.query(text, values as unknown[])) };
+/** معاملة في مستأجر الطلب/السياق، مع commit/rollback تلقائي */
+export const withTx = <T>(fn: (c: PoolClient) => Promise<T>): Promise<T> => bound(fn);
+
+/** بلا مستأجر: الجداول العامة ودوال البحث قبل معرفة المستأجر فقط */
+export const unbound: Queryable = { query: (text, values) => rawPool().query(text, values as unknown[]) };
+/** معاملة بلا مستأجر (جداول عامة فقط، مثل auth_throttle) */
+export async function unboundTx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  const client = await rawPool().connect();
   try {
     await client.query("begin");
     const result = await fn(client);
     await client.query("commit");
     return result;
   } catch (e) {
-    await client.query("rollback");
+    await client.query("rollback").catch(() => {});
     throw e;
   } finally {
     client.release();
   }
+}
+
+/** يغلق الـ Pool (السكربتات والاختبارات) */
+export async function endPool(): Promise<void> {
+  const p = g.__pool;
+  g.__pool = undefined;
+  if (p) await p.end();
 }

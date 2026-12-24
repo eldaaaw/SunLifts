@@ -1,5 +1,4 @@
-import type { PoolClient } from "pg";
-import { pool, pgErrorCode, withTx } from "./db";
+import { db, pgErrorCode, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { round2 } from "./totals";
 import { latinDigits, parseAmount, vatError } from "./vat";
@@ -16,7 +15,7 @@ import {
  *  - متبقي العهدة = مجموع (المبلغ × أثر النوع على العهدة) لحركاتها.
  *  - «خصم من رصيده لدينا» لا يغيّر الرصيد (الرصيد صافٍ أصلاً)، بل يقفل العهدة مقابل ما له علينا.
  */
-type Q = Pick<PoolClient, "query">;
+type Q = Queryable;
 const MAX = 10_000_000;
 const isUuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
 const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -49,11 +48,11 @@ const toParty = (r: any): Party => ({
 });
 
 export async function partyOptions(): Promise<{ id: string; name: string; role: PartyRole; employeeId: string | null }[]> {
-  const { rows } = await pool.query(`select id, name, role, employee_id from parties where active order by name`);
+  const { rows } = await db.query(`select id, name, role, employee_id from parties where active order by name`);
   return rows.map((r) => ({ id: r.id, name: r.name, role: r.role, employeeId: r.employee_id }));
 }
 
-export async function getParty(id: string, c: Q = pool): Promise<Party> {
+export async function getParty(id: string, c: Q = db): Promise<Party> {
   const r = isUuid(id) ? (await c.query(`select ${PARTY_COLS} from parties p left join payroll_employees emp on emp.id = p.employee_id where p.id = $1`, [id])).rows[0] : null;
   if (!r) throw new HttpError(404, "الشخص غير موجود (ربما حُذف)");
   return toParty(r);
@@ -61,7 +60,7 @@ export async function getParty(id: string, c: Q = pool): Promise<Party> {
 
 export async function listParties(today: string): Promise<PartySummary[]> {
   const [{ rows }, custodies] = await Promise.all([
-    pool.query(
+    db.query(
       `select ${PARTY_COLS},
               coalesce((select sum(${SIGNED_SQL()}) from party_entries e where e.party_id = p.id), 0)::float8 as balance,
               (select max(e.entry_date)::text from party_entries e where e.party_id = p.id) as last_at
@@ -91,7 +90,7 @@ function checkParty(v: Record<string, unknown>) {
   return { name, phone, role, note, employeeId, active: v.active !== false };
 }
 async function saveParty(sql: string, args: unknown[]) {
-  try { return (await pool.query(sql, args)).rows[0]; } catch (x) {
+  try { return (await db.query(sql, args)).rows[0]; } catch (x) {
     if (pgErrorCode(x) === "23505") throw new HttpError(409, "هذا الموظف مربوط بشخص آخر في الحسابات");
     if (pgErrorCode(x) === "23503") throw new HttpError(400, "الموظف غير موجود");
     throw x;
@@ -112,10 +111,10 @@ export async function updateParty(id: string, v: Record<string, unknown>): Promi
 }
 export async function deleteParty(id: string): Promise<string> {
   if (!isUuid(id)) throw new HttpError(404, "الشخص غير موجود");
-  const n = Number((await pool.query(`select count(*) n from party_entries where party_id = $1`, [id])).rows[0].n);
+  const n = Number((await db.query(`select count(*) n from party_entries where party_id = $1`, [id])).rows[0].n);
   if (n) throw new HttpError(409, "على هذا الشخص حركات مسجلة، فلا يُحذف. أوقفه بدل ذلك.");
-  await pool.query(`delete from custodies where party_id = $1`, [id]);
-  const r = (await pool.query(`delete from parties where id = $1 returning name`, [id])).rows[0];
+  await db.query(`delete from custodies where party_id = $1`, [id]);
+  const r = (await db.query(`delete from parties where id = $1 returning name`, [id])).rows[0];
   if (!r) throw new HttpError(404, "الشخص غير موجود (ربما حُذف)");
   return r.name;
 }
@@ -123,7 +122,7 @@ export async function deleteParty(id: string): Promise<string> {
 export async function setClientParty(clientId: string, partyId: string | null): Promise<void> {
   if (!isUuid(clientId)) throw new HttpError(404, "العميل غير موجود");
   if (partyId !== null && !isUuid(partyId)) throw new HttpError(400, "الشخص غير صحيح");
-  const r = await pool.query(`update clients set party_id = $2 where id = $1`, [clientId, partyId]).catch((x) => {
+  const r = await db.query(`update clients set party_id = $2 where id = $1`, [clientId, partyId]).catch((x) => {
     if (pgErrorCode(x) === "23503") throw new HttpError(400, "الشخص غير موجود");
     throw x;
   });
@@ -154,11 +153,11 @@ export async function partyStatement(id: string, today: string, from?: string, t
   const party = await getParty(id);
   const f = from && isDate(from) ? from : null, t = to && isDate(to) ? to : null;
   const [open, rows, all, custodies] = await Promise.all([
-    f ? pool.query(`select coalesce(sum(${SIGNED_SQL()}), 0)::float8 b from party_entries e where e.party_id = $1 and e.entry_date < $2::date`, [id, f]) : null,
-    pool.query(`${ENTRY_SELECT}
+    f ? db.query(`select coalesce(sum(${SIGNED_SQL()}), 0)::float8 b from party_entries e where e.party_id = $1 and e.entry_date < $2::date`, [id, f]) : null,
+    db.query(`${ENTRY_SELECT}
       where e.party_id = $1 and ($2::date is null or e.entry_date >= $2::date) and ($3::date is null or e.entry_date <= $3::date)
       order by e.entry_date, e.created_at`, [id, f, t]),
-    pool.query(`select coalesce(sum(${SIGNED_SQL()}), 0)::float8 b from party_entries e where e.party_id = $1`, [id]),
+    db.query(`select coalesce(sum(${SIGNED_SQL()}), 0)::float8 b from party_entries e where e.party_id = $1`, [id]),
     listCustodies({ partyId: id }, today),
   ]);
   const opening = open ? open.rows[0].b : 0;
@@ -195,7 +194,7 @@ export async function addManualEntry(partyId: string, v: Record<string, unknown>
   const category = kind === "paid_for_us" ? clean(v.category, 100) : "";
   const forEmployee = kind === "paid_for_us" && v.forEmployeeId ? String(v.forEmployeeId) : null;
   if (forEmployee && !isUuid(forEmployee)) throw new HttpError(400, "الموظف غير صحيح");
-  await pool.query(
+  await db.query(
     `insert into party_entries (party_id, kind, amount, entry_date, category, note, for_employee_id, created_by) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
     [partyId, kind, amount, date, category, note, forEmployee, by]);
   return { label: label(kind, amount, date, [category, note].filter(Boolean).join(" · ")) };
@@ -251,7 +250,7 @@ async function custodyRemaining(c: Q, custodyId: string): Promise<number> {
 }
 
 export async function listCustodies(f: { partyId?: string; openOnly?: boolean }, today: string): Promise<Custody[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select c.id, c.number, c.party_id, p.name party_name, c.purpose, c.issued_on::text issued_on, c.due_on::text due_on,
             coalesce(sum(e.amount) filter (where e.kind = 'custody_out'), 0)::float8 issued,
             coalesce(sum(e.amount) filter (where ${caseOf("custody")} < 0), 0)::float8 settled,
@@ -266,7 +265,7 @@ export async function listCustodies(f: { partyId?: string; openOnly?: boolean },
   }));
   if (f.openOnly) list = list.filter((c) => c.status !== "closed");
   if (f.partyId && list.length) {
-    const { rows: es } = await pool.query(`${ENTRY_SELECT}
+    const { rows: es } = await db.query(`${ENTRY_SELECT}
       where e.custody_id = any($1::uuid[]) order by e.entry_date, e.created_at`, [list.map((c) => c.id)]);
     for (const c of list) c.entries = es.filter((r) => r.custody_id === c.id).map((r) => toEntry(r, 0));
   }
@@ -291,18 +290,18 @@ export async function createCustody(partyId: string, v: Record<string, unknown>,
 export async function updateCustody(id: string, v: Record<string, unknown>): Promise<void> {
   if (!isUuid(id)) throw new HttpError(404, "العهدة غير موجودة");
   const purpose = clean(v.purpose, 300), dueOn = v.dueOn ? dateOf(v.dueOn, "موعد التصفية") : null;
-  const r = await pool.query(`update custodies set purpose = $2, due_on = $3 where id = $1`, [id, purpose, dueOn]);
+  const r = await db.query(`update custodies set purpose = $2, due_on = $3 where id = $1`, [id, purpose, dueOn]);
   if (!r.rowCount) throw new HttpError(404, "العهدة غير موجودة (ربما حُذفت)");
 }
 
 /** حذف العهدة بكل حركاتها (وخصوماتها من الرواتب). فواتير المشتريات المسجلة منها تبقى */
 export async function deleteCustody(id: string, actor: Actor): Promise<{ partyId: string; label: string }> {
   if (!isUuid(id)) throw new HttpError(404, "العهدة غير موجودة");
-  const cu = (await pool.query(`select party_id, number from custodies where id = $1`, [id])).rows[0];
+  const cu = (await db.query(`select party_id, number from custodies where id = $1`, [id])).rows[0];
   if (!cu) throw new HttpError(404, "العهدة غير موجودة (ربما حُذفت)");
-  const ded = (await pool.query(`select payroll_entry_id from party_entries where custody_id = $1 and payroll_entry_id is not null`, [id])).rows;
+  const ded = (await db.query(`select payroll_entry_id from party_entries where custody_id = $1 and payroll_entry_id is not null`, [id])).rows;
   for (const d of ded) await deletePayrollEntry(d.payroll_entry_id, actor);
-  await pool.query(`delete from custodies where id = $1`, [id]);
+  await db.query(`delete from custodies where id = $1`, [id]);
   return { partyId: cu.party_id, label: `عهدة رقم ${cu.number}` };
 }
 
@@ -314,10 +313,10 @@ export type CustodyAction = "topup" | "invoice" | "return" | "deduct" | "offset"
  */
 export async function custodyAction(id: string, action: CustodyAction, v: Record<string, unknown>, actor: Actor & { canTax: boolean; canPayroll: boolean }): Promise<{ partyId: string; label: string }> {
   if (!isUuid(id)) throw new HttpError(404, "العهدة غير موجودة");
-  const cu = (await pool.query(`select c.id, c.number, c.party_id, p.employee_id, p.name from custodies c join parties p on p.id = c.party_id where c.id = $1`, [id])).rows[0];
+  const cu = (await db.query(`select c.id, c.number, c.party_id, p.employee_id, p.name from custodies c join parties p on p.id = c.party_id where c.id = $1`, [id])).rows[0];
   if (!cu) throw new HttpError(404, "العهدة غير موجودة (ربما حُذفت)");
   const amount = amountOf(v.amount), date = dateOf(v.date), note = clean(v.note, 500);
-  const remaining = await custodyRemaining(pool, id);
+  const remaining = await custodyRemaining(db, id);
   const tag = `عهدة رقم ${cu.number}`;
   const insert = (c: Q, kind: EntryKind, extra: { payroll?: string; purchase?: string | null; supplier?: string; invNo?: string } = {}) => c.query(
     `insert into party_entries (party_id, custody_id, kind, amount, entry_date, note, payroll_entry_id, purchase_invoice_id, supplier, invoice_number, created_by)
@@ -327,7 +326,7 @@ export async function custodyAction(id: string, action: CustodyAction, v: Record
 
   switch (action) {
     case "topup":
-      await insert(pool, "custody_out");
+      await insert(db, "custody_out");
       return { partyId: cu.party_id, label: `${tag} · زيادة ${amount}` };
     case "invoice": {
       const supplier = clean(v.supplier, 200), invNo = latinDigits(clean(v.invoiceNumber, 60));
@@ -341,15 +340,15 @@ export async function custodyAction(id: string, action: CustodyAction, v: Record
         if (!invNo) throw new HttpError(400, "اكتب رقم الفاتورة لتسجيلها في الفواتير الضريبية");
         purchase = (await createPurchaseInvoice({ invoiceNumber: invNo, invoiceDate: date, subtotal: round2(amount / 1.15), notes: tag, supplierName: supplier, supplierVat: vat }, actor.id)).id;
       }
-      try { await insert(pool, "custody_invoice", { purchase, supplier, invNo }); } catch (x) {
-        if (purchase) await pool.query(`delete from purchase_invoices where id = $1`, [purchase]);
+      try { await insert(db, "custody_invoice", { purchase, supplier, invNo }); } catch (x) {
+        if (purchase) await db.query(`delete from purchase_invoices where id = $1`, [purchase]);
         throw x;
       }
       return { partyId: cu.party_id, label: `${tag} · فاتورة ${supplier} ${invNo} · ${amount}` };
     }
     case "return":
       notOver("المبلغ المُرجَع");
-      await insert(pool, "custody_return");
+      await insert(db, "custody_return");
       return { partyId: cu.party_id, label: `${tag} · إرجاع ${amount}` };
     case "deduct": {
       notOver("الخصم");
@@ -357,8 +356,8 @@ export async function custodyAction(id: string, action: CustodyAction, v: Record
       if (!cu.employee_id) throw new HttpError(409, `«${cu.name}» غير مربوط بموظف في الرواتب. اربطه من بيانات الشخص أولاً.`);
       const pe = await addPayrollEntry({ employeeId: cu.employee_id, kind: "deduction", date, amount, hours: null, ratePercent: null, manual: false,
         supportId: null, method: "", note: [`تصفية ${tag}`, note].filter(Boolean).join(" · "), period: null }, actor);
-      try { await insert(pool, "salary_deduction", { payroll: pe.id }); } catch (x) {
-        await pool.query(`delete from payroll_entries where id = $1`, [pe.id]);
+      try { await insert(db, "salary_deduction", { payroll: pe.id }); } catch (x) {
+        await db.query(`delete from payroll_entries where id = $1`, [pe.id]);
         throw x;
       }
       return { partyId: cu.party_id, label: `${tag} · خصم من الراتب ${amount}` };
@@ -368,13 +367,13 @@ export async function custodyAction(id: string, action: CustodyAction, v: Record
       const st = await partyStatement(cu.party_id, date);
       if (amount > st.totals.available + 0.004)
         throw new HttpError(409, st.totals.available > 0 ? `ما له علينا خارج العهد ${st.totals.available.toFixed(2)} فقط` : "ليس له علينا رصيد يُخصم منه");
-      await insert(pool, "custody_offset");
+      await insert(db, "custody_offset");
       return { partyId: cu.party_id, label: `${tag} · خصم من رصيده ${amount}` };
     }
     case "payout":
       if (remaining >= -0.004) throw new HttpError(409, "لم يُصرف أكثر من العهدة");
       if (amount > -remaining + 0.004) throw new HttpError(409, `المبلغ أكبر مما له على العهدة (${(-remaining).toFixed(2)})`);
-      await insert(pool, "repayment");
+      await insert(db, "repayment");
       return { partyId: cu.party_id, label: `${tag} · صرف الفرق له ${amount}` };
     default:
       throw new HttpError(400, "الإجراء غير صحيح");
@@ -421,7 +420,7 @@ export async function linkCollector(c: Q, paymentId: string, partyId: string, am
 /* ---------------- التحصيلات ---------------- */
 export type CollectionFilter = { from?: string; to?: string; method?: string; collector?: string };
 export async function listCollections(f: CollectionFilter): Promise<Collection[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select p.id, to_char(p.paid_at at time zone 'Asia/Riyadh', 'YYYY-MM-DD') d, p.client_id, cl.name client_name, p.amount::float8 amount,
             p.payment_method, p.reference_number, i.number invoice_number, ${userName("p.received_by")} received_by,
             col.id col_id, col.name col_name, tr.id tr_id, tr.name tr_name, doc.id doc_id, doc.serial_number
@@ -448,7 +447,7 @@ export async function listCollections(f: CollectionFilter): Promise<Collection[]
  * يُستدعى مع ملخص الجرس (استعلام إدراج واحد بلا تكرار).
  */
 export async function notifyOverdueCustodies(today: string): Promise<void> {
-  await pool.query(
+  await db.query(
     `with due as (
        select c.id, c.number, c.party_id, p.name, emp.user_id self_user, sum(${CUSTODY_SQL()}) remaining
          from custodies c join parties p on p.id = c.party_id left join payroll_employees emp on emp.id = p.employee_id
@@ -468,11 +467,11 @@ export async function notifyOverdueCustodies(today: string): Promise<void> {
 
 /** عهد الموظف نفسه (لصفحة «راتبي») */
 export async function selfCustodies(userId: string, today: string): Promise<Custody[]> {
-  const p = (await pool.query(`select p.id from parties p join payroll_employees e on e.id = p.employee_id where e.user_id = $1`, [userId])).rows[0];
+  const p = (await db.query(`select p.id from parties p join payroll_employees e on e.id = p.employee_id where e.user_id = $1`, [userId])).rows[0];
   return p ? (await listCustodies({ partyId: p.id }, today)).filter((c) => c.status !== "closed") : [];
 }
 
 /** موظفو الرواتب الفعّالون (لربط الشخص بموظف، و«دفع عنّا عن موظف») */
 export async function employeeChoices(): Promise<{ id: string; name: string }[]> {
-  return (await pool.query(`select id, name from payroll_employees where active order by name`)).rows;
+  return (await db.query(`select id, name from payroll_employees where active order by name`)).rows;
 }

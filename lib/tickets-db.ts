@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import { moveTicket, TICKET_PRIORITIES, TICKET_STATUSES, type Ticket, type TicketPriority, type TicketReceiver, type TicketStatus } from "./tickets";
 import { elevatorContract } from "./assets";
@@ -39,18 +39,18 @@ const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
 /** كل البلاغات، الأحدث أولاً (اللوحة تؤرشف المكتمل منذ 72 ساعة بنفسها) */
 export async function listTickets(): Promise<Ticket[]> {
-  return (await pool.query<Row>(`select ${COLS} from tickets order by created_at desc`)).rows.map(toTicket);
+  return (await db.query<Row>(`select ${COLS} from tickets order by created_at desc`)).rows.map(toTicket);
 }
 export async function openTickets(): Promise<Ticket[]> {
-  return (await pool.query<Row>(`select ${COLS} from tickets where status <> 'resolved' order by created_at desc`)).rows.map(toTicket);
+  return (await db.query<Row>(`select ${COLS} from tickets where status <> 'resolved' order by created_at desc`)).rows.map(toTicket);
 }
 /** بلاغات عميل (لصفحة العقد): بمعرّفه إن رُبط، وإلا باسمه كما كُتب */
 export async function clientTickets(clientId: string, name: string): Promise<Ticket[]> {
-  return (await pool.query<Row>(`select ${COLS} from tickets where client_id = $1 or (client_id is null and btrim(client) = btrim($2)) order by created_at desc`, [isUuid(clientId) ? clientId : null, name])).rows.map(toTicket);
+  return (await db.query<Row>(`select ${COLS} from tickets where client_id = $1 or (client_id is null and btrim(client) = btrim($2)) order by created_at desc`, [isUuid(clientId) ? clientId : null, name])).rows.map(toTicket);
 }
 /** بلاغات سنة (للتقارير)، بتاريخ البلاغ في الرياض */
 export async function yearTickets(year: number): Promise<Ticket[]> {
-  return (await pool.query<Row>(`select ${COLS} from tickets where extract(year from (created_at at time zone 'Asia/Riyadh')) = $1 order by created_at desc`, [year])).rows.map(toTicket);
+  return (await db.query<Row>(`select ${COLS} from tickets where extract(year from (created_at at time zone 'Asia/Riyadh')) = $1 order by created_at desc`, [year])).rows.map(toTicket);
 }
 
 /**
@@ -60,7 +60,7 @@ export async function yearTickets(year: number): Promise<Ticket[]> {
 const RECEIVER_SQL = `select u.id, coalesce(nullif(u.display_name, ''), u.username) as name
   from users u join roles r on r.id = u.role_id where u.active and (r.is_admin or 'tickets.view' = any(r.permissions))`;
 export async function receiverOptions(): Promise<TicketReceiver[]> {
-  return (await pool.query<TicketReceiver>(`${RECEIVER_SQL} order by 2, u.created_at`)).rows.map((r) => ({ id: r.id, name: r.name }));
+  return (await db.query<TicketReceiver>(`${RECEIVER_SQL} order by 2, u.created_at`)).rows.map((r) => ({ id: r.id, name: r.name }));
 }
 
 // المستلم يُرسَل معرّفاً فقط؛ اسمه (لقطة tickets.receiver) يكتبه الخادم من المستخدم
@@ -93,18 +93,18 @@ export function checkTicketInput(v: Partial<Record<keyof TicketInput, unknown>>)
  * وعقد المصعد المشتق من مواقع العقود يجب أن يكون للعميل نفسه.
  */
 export async function createTicket(input: TicketInput, by: string): Promise<Ticket> {
-  const receiver = (await pool.query<TicketReceiver>(`${RECEIVER_SQL} and u.id = $1`, [input.receiverUserId])).rows[0];
+  const receiver = (await db.query<TicketReceiver>(`${RECEIVER_SQL} and u.id = $1`, [input.receiverUserId])).rows[0];
   if (!receiver) throw new HttpError(400, "مستلم البلاغ غير صالح: اختر مستخدماً نشطاً يتابع البلاغات");
   let contract: string | null = null;
   if (input.elevatorId) {
-    const owner = (await pool.query(`select b.client_id from elevators e join buildings b on b.id = e.building_id where e.id = $1`, [input.elevatorId])).rows[0];
+    const owner = (await db.query(`select b.client_id from elevators e join buildings b on b.id = e.building_id where e.id = $1`, [input.elevatorId])).rows[0];
     if (!owner || owner.client_id !== input.clientId) throw new HttpError(400, "المصعد ليس من مباني هذا العميل");
     contract = await elevatorContract(input.elevatorId);
   } else if (input.contractRootId && input.clientId) {
-    const own = (await pool.query(`select 1 from documents where root_id = $1 and doc_type = 'contract' and client_id = $2 limit 1`, [input.contractRootId, input.clientId])).rows[0];
+    const own = (await db.query(`select 1 from documents where root_id = $1 and doc_type = 'contract' and client_id = $2 limit 1`, [input.contractRootId, input.clientId])).rows[0];
     contract = own ? input.contractRootId : null;
   }
-  const r = await pool.query<Row>(
+  const r = await db.query<Row>(
     `insert into tickets (client_id, client, location, description, priority, receiver, receiver_user_id, reporter_phone, history, created_by, created_at, elevator_id, contract_root_id)
      values ((select id from clients where id = $1), $2, $3, $4, $5, $6, $12, $7, jsonb_build_object('open', $9::text), $8, $9::timestamptz, $10, $11)
      returning ${COLS}`,
@@ -140,10 +140,10 @@ export async function assignTicket(id: string, a: { teamId?: string | null; free
   if (!a.clear && !teamId && !freelancerId) throw new HttpError(400, "اختر فريقاً أو متعاوناً على الأقل");
   if (freelancerId && !reason) throw new HttpError(400, "اكتب سبب الاستعانة بالمتعاون");
   if (reason.length > 500) throw new HttpError(400, "سبب الاستعانة بالمتعاون طويل جداً (الحد 500 حرف)");
-  if (teamId && (!isUuid(teamId) || !(await pool.query(`select 1 from work_teams where id = $1`, [teamId])).rows[0])) throw new HttpError(400, "الفريق غير موجود (ربما حُذف)");
-  if (freelancerId && (!isUuid(freelancerId) || !(await pool.query(`select 1 from external_contacts where id = $1 and kind = 'freelancer'`, [freelancerId])).rows[0]))
+  if (teamId && (!isUuid(teamId) || !(await db.query(`select 1 from work_teams where id = $1`, [teamId])).rows[0])) throw new HttpError(400, "الفريق غير موجود (ربما حُذف)");
+  if (freelancerId && (!isUuid(freelancerId) || !(await db.query(`select 1 from external_contacts where id = $1 and kind = 'freelancer'`, [freelancerId])).rows[0]))
     throw new HttpError(400, "المتعاون غير موجود (ربما حُذف أو صار مورداً)");
-  const r = await pool.query<Row>(
+  const r = await db.query<Row>(
     `update tickets set assigned_team_id = $2, assigned_contact_id = $3, freelancer_reason = $4,
             assigned_at = case when $5 then null else now() end, assigned_by = case when $5 then null else $6::uuid end, updated_at = now()
       where id = $1 returning ${COLS}`, [id, teamId, freelancerId, reason, !!a.clear, by]);
@@ -154,8 +154,8 @@ export async function assignTicket(id: string, a: { teamId?: string | null; free
 /** خيارات التكليف: الفرق والمتعاونون */
 export async function assignOptions(): Promise<{ teams: { id: string; name: string }[]; freelancers: { id: string; name: string }[] }> {
   const [teams, freelancers] = await Promise.all([
-    pool.query<{ id: string; name: string }>(`select id, name from work_teams order by name`),
-    pool.query<{ id: string; name: string }>(`select id, case when trade <> '' then name || ' · ' || trade else name end as name from external_contacts where kind = 'freelancer' order by name`),
+    db.query<{ id: string; name: string }>(`select id, name from work_teams order by name`),
+    db.query<{ id: string; name: string }>(`select id, case when trade <> '' then name || ' · ' || trade else name end as name from external_contacts where kind = 'freelancer' order by name`),
   ]);
   return { teams: teams.rows, freelancers: freelancers.rows };
 }
@@ -163,7 +163,7 @@ export async function assignOptions(): Promise<{ teams: { id: string; name: stri
 /** حذف نهائي؛ يعيد رقم البلاغ وعميله لسجل العمليات */
 export async function deleteTicket(id: string): Promise<{ number: number; client: string }> {
   if (!isUuid(id)) throw new HttpError(404, "البلاغ غير موجود");
-  const r = await pool.query<{ number: number; client: string }>(`delete from tickets where id = $1 returning number, client`, [id]);
+  const r = await db.query<{ number: number; client: string }>(`delete from tickets where id = $1 returning number, client`, [id]);
   if (!r.rows[0]) throw new HttpError(404, "البلاغ غير موجود (ربما حُذف)");
   return r.rows[0];
 }

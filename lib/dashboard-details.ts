@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { toDateStr } from "./dates";
 import { getAgentSummaries } from "./agents";
 import { money } from "./totals";
@@ -37,7 +37,7 @@ type QuoteRow = { id: string; serial: string; client: string; withVat: number; s
 
 // نفس شروط getDashboard: النسخة المعتمدة الحالية فقط، والسنة من تاريخ الإصدار الأول
 async function contractRows(): Promise<ContractRow[]> {
-  const { rows } = await pool.query<{ id: string; serial_number: string; client: string; v: string; state: ContractState; pay: PaymentStatus; activity: string; y: number; end_date: Date | null }>(
+  const { rows } = await db.query<{ id: string; serial_number: string; client: string; v: string; state: ContractState; pay: PaymentStatus; activity: string; y: number; end_date: Date | null }>(
     `select d.id, d.serial_number, coalesce(c.name, '') as client, coalesce(d.subtotal, 0) as v,
             coalesce(t.state, 'active') as state, coalesce(b.payment, 'unpaid') as pay,
             lower(btrim(coalesce(d.meta->'attachments'->>'activity', ''))) as activity,
@@ -51,7 +51,7 @@ async function contractRows(): Promise<ContractRow[]> {
 }
 
 async function quoteRows(year: number): Promise<QuoteRow[]> {
-  const { rows } = await pool.query<{ id: string; serial_number: string; client: string; t: string; status: QuoteStatus }>(
+  const { rows } = await db.query<{ id: string; serial_number: string; client: string; t: string; status: QuoteStatus }>(
     `select d.id, d.serial_number, coalesce(c.name, '') as client, coalesce(d.total, 0) as t, coalesce(qt.status, 'prepared') as status
        from documents d join documents r on r.id = d.root_id
        left join clients c on c.id = d.client_id left join quote_tracking qt on qt.root_id = d.root_id

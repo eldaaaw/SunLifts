@@ -18,11 +18,14 @@ const PROD_SPLIT: Env = { NODE_ENV: "production", SESSION_SECRET: "s".repeat(64)
 const OLD = "o".repeat(64);
 const SID = "a1".repeat(32);
 const DOC = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const TENANT = "7c9e6679-7425-40de-944b-e07fc1f90ae7", OTHER = "16fd2706-8baf-433b-82eb-8c7fada847da";
 
 // The exact formats signed with the retired PRINT_SECRET, pinned here so we can prove they no longer verify.
 const hmacHex = (key: string, msg: string) => createHmac("sha256", key).update(msg).digest("hex");
 const oldCookie = (key: string, sid: string) => `${sid}.${hmacHex(key, `session:${sid}`)}`;
 const oldShare = (key: string, id: string, exp: number) => `${id}.${exp}.${hmacHex(key, `share:${id}:${exp}`).slice(0, 40)}`;
+// current format: the tenant is inside the signed payload
+const share = (key: string, tenant: string, id: string, exp: number) => `${tenant}.${id}.${exp}.${hmacHex(key, `share:${tenant}:${id}:${exp}`).slice(0, 40)}`;
 
 test("development: three distinct fallbacks, never PRINT_SECRET for signing", () => {
   setEnv({ NODE_ENV: "development", PRINT_SECRET: OLD });
@@ -54,7 +57,7 @@ test("production with only the retired PRINT_SECRET: nothing can be signed and h
   for (const p of ["session", "render", "link"] as const) assert.throws(() => secret(p), /_SECRET is not set/);
   await assert.rejects(signSid(SID), /SESSION_SECRET is not set/);
   await assert.rejects(verifySigned(oldCookie(OLD, SID)), /SESSION_SECRET is not set/);
-  assert.throws(() => signShare(DOC, 1_000), /LINK_SECRET is not set/);
+  assert.throws(() => signShare(TENANT, DOC, 1_000), /LINK_SECRET is not set/);
 });
 
 test("session: only SESSION_SECRET verifies; a cookie signed with PRINT_SECRET is rejected even while it is still set", async () => {
@@ -77,10 +80,12 @@ test("session: tampered, malformed or cross-signed cookies are rejected", async 
 test("share links: LINK_SECRET only; links signed with PRINT_SECRET are rejected; expiry still applies", () => {
   setEnv({ ...PROD_SPLIT, PRINT_SECRET: OLD });
   const now = 1_700_000_000_000;
-  const { token, expiresAt } = signShare(DOC, now);
+  const { token, expiresAt } = signShare(TENANT, DOC, now);
   assert.equal(expiresAt, now + SHARE_DAYS * 86400_000);
-  assert.equal(token, oldShare(PROD_SPLIT.LINK_SECRET!, DOC, expiresAt));
-  assert.equal(verifyShare(token, now), DOC);
+  assert.equal(token, share(PROD_SPLIT.LINK_SECRET!, TENANT, DOC, expiresAt));
+  assert.deepEqual(verifyShare(token, now), { tenantId: TENANT, docId: DOC });
+  assert.equal(verifyShare(token.replace(TENANT, OTHER), now), null, "the tenant is signed: it cannot be swapped");
+  assert.equal(verifyShare(oldShare(PROD_SPLIT.LINK_SECRET!, DOC, expiresAt), now), null, "pre-tenancy links are not accepted");
   assert.equal(verifyShare(token, expiresAt + 1), null);                        // expired
   assert.equal(verifyShare(oldShare(OLD, DOC, expiresAt), now), null);           // retired secret
   assert.equal(verifyShare(oldShare(PROD_SPLIT.SESSION_SECRET!, DOC, expiresAt), now), null);
@@ -104,9 +109,9 @@ test("render: print tokens and the internal key use RENDER_SECRET; old print-tok
 test("independence: rotating one secret leaves the other two purposes intact", async () => {
   setEnv(PROD_SPLIT);
   const now = 1_700_000_000_000;
-  const cookie = await signSid(SID), share = signShare(DOC, now).token, print = signPrintToken(DOC, "full"), internal = await internalKey();
+  const cookie = await signSid(SID), shared = signShare(TENANT, DOC, now).token, print = signPrintToken(DOC, "full"), internal = await internalKey();
   const intact = async () => ({
-    cookie: (await verifySigned(cookie)) === SID, share: verifyShare(share, now) === DOC,
+    cookie: (await verifySigned(cookie)) === SID, share: verifyShare(shared, now)?.docId === DOC,
     print: verifyPrintToken(DOC, "full", print), internal: await isInternal(internal),
   });
   setEnv({ ...PROD_SPLIT, SESSION_SECRET: "S".repeat(64) });

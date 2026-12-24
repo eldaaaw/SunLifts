@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
@@ -27,6 +27,8 @@ let n = 0;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   // fresh installs start with a blank company row (migration 061); confirming documents needs a complete identity
   await setup.query(`update company_settings set company_name = 'منشأة اختبار', tax_legal_name = 'منشأة اختبار', vat_number = '300000000000003', cr_number = '1010000000' where id = 1`);
   db = await import("../lib/db");
@@ -36,14 +38,15 @@ before(async () => {
   details = await import("../lib/elevator-details");
   importer = await import("../lib/contract-import");
   tracking = await import("../lib/tracking");
-  const role = (await db.pool.query(`select id, name from roles where is_admin limit 1`)).rows[0];
-  userId = (await db.pool.query(`insert into users (username, display_name, password_hash, role_id) values ('boss','boss','x',$1) returning id`, [role.id])).rows[0].id;
+  const role = (await db.db.query(`select id, name from roles where is_admin limit 1`)).rows[0];
+  userId = (await db.db.query(`insert into users (username, display_name, password_hash, role_id) values ('boss','boss','x',$1) returning id`, [role.id])).rows[0].id;
   me = { id: userId, username: "boss", displayName: "boss", roleId: role.id, roleName: role.name, isAdmin: true, permissions: [] };
+  });
 });
-after(async () => { await setup.end(); await db?.pool.end(); });
+after(async () => { await setup.end(); await db?.endPool(); });
 
 /* ---------- helpers: the real document lifecycle ---------- */
-const q = (sql: string, p: unknown[] = []) => db.pool.query(sql, p);
+const q = (sql: string, p: unknown[] = []) => db.db.query(sql, p);
 const newClient = async () => (await q(`insert into clients (name) values ($1) returning id`, [`عميل ${++n}`])).rows[0].id as string;
 async function draft(clientId: string, count: number, location = "", label = ""): Promise<string> {
   return documents.saveDraft({

@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { audit, ensureBootstrapAdmin, verifyPassword } from "./auth";
 import { issueDeviceCookie, verifyDeviceCookie } from "./device-cookie";
 import {
@@ -36,7 +36,7 @@ export async function attemptLogin(input: {
   const now = input.now ?? new Date();
   const username = input.username.trim();
   await ensureBootstrapAdmin();
-  const u = (await pool.query<{ id: string; username: string; password_hash: string; active: boolean }>(
+  const u = (await db.query<{ id: string; username: string; password_hash: string; active: boolean }>(
     `select id, username, password_hash, active from users where lower(username) = lower($1)`, [username])).rows[0];
 
   const deviceId = verifyDeviceCookie(input.deviceCookie, u?.id);

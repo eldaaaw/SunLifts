@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import type { SessionUser } from "./permissions";
 import { notifyUser, withdrawUnread } from "./user-notifications";
@@ -68,7 +68,7 @@ type Viewer = Pick<SessionUser, "id" | "isAdmin">;
 
 /** المفتوحة بترتيب الاستحقاق (الأولوية العالية أولاً في الموعد نفسه)، ثم المكتملة خلال آخر 72 ساعة */
 export async function listTasks(me: Viewer): Promise<Task[]> {
-  const { rows } = await pool.query(`${SELECT}
+  const { rows } = await db.query(`${SELECT}
     where (t.done_at is null or t.done_at > now() - interval '${ARCHIVE_AFTER_HOURS} hours') and ${VISIBLE}
     order by t.done_at desc nulls first, t.due_date, t.due_time nulls first, t.high_priority desc, t.created_at`, [me.isAdmin, me.id]);
   return rows.map(toTask);
@@ -78,8 +78,8 @@ export async function listTasks(me: Viewer): Promise<Task[]> {
 export async function listArchivedTasks(me: Viewer): Promise<{ tasks: Task[]; total: number }> {
   const where = `t.done_at <= now() - interval '${ARCHIVE_AFTER_HOURS} hours' and ${VISIBLE}`;
   const [{ rows }, count] = await Promise.all([
-    pool.query(`${SELECT} where ${where} order by t.done_at desc limit ${ARCHIVE_LIMIT}`, [me.isAdmin, me.id]),
-    pool.query(`select count(*) n from tasks t where ${where}`, [me.isAdmin, me.id]),
+    db.query(`${SELECT} where ${where} order by t.done_at desc limit ${ARCHIVE_LIMIT}`, [me.isAdmin, me.id]),
+    db.query(`select count(*) n from tasks t where ${where}`, [me.isAdmin, me.id]),
   ]);
   return { tasks: rows.map(toTask), total: Number(count.rows[0].n) };
 }
@@ -89,7 +89,7 @@ export async function listArchivedTasks(me: Viewer): Promise<{ tasks: Task[]; to
  * (لوحة الملخص، وشارة الجرس، ومنبثقة الإشعارات)
  */
 export async function countPendingTasks(userId: string): Promise<number> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select count(*) n from tasks t where t.done_at is null and (
        exists (select 1 from task_assignees ta where ta.task_id = t.id and ta.user_id = $1)
        or exists (select 1 from task_subtasks s where s.task_id = t.id and s.assignee_id = $1 and s.done_at is null))`, [userId]);
@@ -102,7 +102,7 @@ export async function countPendingTasks(userId: string): Promise<number> {
  */
 export async function todayTaskProgress(userId: string, today: string): Promise<{ done: number; total: number; upcoming: number }> {
   // المفتوحة كلها تُحسب فور إسنادها، ومنها القادمة (موعدها بعد اليوم): مهمة الأحد القادم تظهر الآن 0/1
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select count(*) filter (where t.done_at is not null) done, count(*) total,
             count(*) filter (where t.done_at is null and t.due_date > $2::date) upcoming
        from tasks t
@@ -119,16 +119,16 @@ const CONTRACTS = `select d.root_id id, d.serial_number serial, d.legacy_contrac
 
 export async function taskOptions(): Promise<{ users: TaskOption[]; clients: TaskOption[]; contracts: ContractOption[] }> {
   const [users, clients, contracts] = await Promise.all([
-    pool.query(`select id, ${personName("users")} name from users where active order by 2`),
-    pool.query(`select id, name from clients order by name`),
-    pool.query(`${CONTRACTS} order by d.confirmed_at desc nulls last`),
+    db.query(`select id, ${personName("users")} name from users where active order by 2`),
+    db.query(`select id, name from clients order by name`),
+    db.query(`${CONTRACTS} order by d.confirmed_at desc nulls last`),
   ]);
   return { users: users.rows, clients: clients.rows, contracts: contracts.rows };
 }
 
 /** المهمة إن كان المستخدم يراها؛ مهمة غيره تُعامل كأنها غير موجودة (لا يُكشف وجودها) */
 async function getTask(id: string, me: Viewer): Promise<Task> {
-  const r = isUuid(id) ? (await pool.query(`${SELECT} where t.id = $3 and ${VISIBLE}`, [me.isAdmin, me.id, id])).rows[0] : null;
+  const r = isUuid(id) ? (await db.query(`${SELECT} where t.id = $3 and ${VISIBLE}`, [me.isAdmin, me.id, id])).rows[0] : null;
   if (!r) throw new HttpError(404, NOT_FOUND);
   return toTask(r);
 }
@@ -178,11 +178,11 @@ export function checkTaskInput(v: Record<string, unknown>): TaskInput {
 async function checkRefs(i: TaskInput) {
   const people = [...new Set([...i.assigneeIds, ...i.subtasks.flatMap((s) => (s.assigneeId ? [s.assigneeId] : []))])];
   if (people.length) {
-    const n = Number((await pool.query(`select count(*) n from users where id = any($1::uuid[]) and active`, [people])).rows[0].n);
+    const n = Number((await db.query(`select count(*) n from users where id = any($1::uuid[]) and active`, [people])).rows[0].n);
     if (n !== people.length) throw new HttpError(400, "أحد المسؤولين غير موجود أو موقوف");
   }
-  if (i.clientId && !(await pool.query(`select 1 from clients where id = $1`, [i.clientId])).rowCount) throw new HttpError(400, "العميل غير موجود");
-  if (i.contractId && !(await pool.query(`${CONTRACTS} and d.root_id = $1`, [i.contractId])).rowCount) throw new HttpError(400, "العقد غير موجود أو ملغى");
+  if (i.clientId && !(await db.query(`select 1 from clients where id = $1`, [i.clientId])).rowCount) throw new HttpError(400, "العميل غير موجود");
+  if (i.contractId && !(await db.query(`${CONTRACTS} and d.root_id = $1`, [i.contractId])).rowCount) throw new HttpError(400, "العقد غير موجود أو ملغى");
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { normalizeAr } from "./arabic-search";
 
@@ -55,11 +55,11 @@ const ACTIVE = `(d.status = 'confirmed' and coalesce(ct.state, 'active') = 'acti
 export async function clientAssets(clientId: string): Promise<Building[]> {
   if (!isUuid(clientId)) return [];
   const [b, e, links] = await Promise.all([
-    pool.query(`select id, name, label, address from buildings where client_id = $1 order by name, label, created_at`, [clientId]),
-    pool.query(
+    db.query(`select id, name, label, address from buildings where client_id = $1 order by name, label, created_at`, [clientId]),
+    db.query(
       `select e.id, e.building_id, e.serial_number, e.name_or_number, e.type, e.floors, e.needs_details, e.plate_serial, (select count(*)::int from tickets t where t.elevator_id = e.id) as tickets
          from elevators e join buildings b on b.id = e.building_id where b.client_id = $1 order by e.name_or_number, e.created_at`, [clientId]),
-    pool.query(
+    db.query(
       `select l.elevator_id, e.building_id, l.contract_root_id, d.id as doc_id, d.serial_number, d.confirmed_at, nullif(btrim(d.internal_name), '') as internal_name, ${ACTIVE} as active,
               (select r.renewal_of_contract_id is not null from documents r where r.id = l.contract_root_id) as renews
          from contract_elevators_link l join elevators e on e.id = l.elevator_id join buildings b on b.id = e.building_id ${CONTRACT}
@@ -102,58 +102,58 @@ function buildingFields(i: { name?: unknown; label?: unknown; address?: unknown 
   return { name: name || label, label: name ? label : "", address: text(i.address, 500, "العنوان") };
 }
 export async function createBuilding(clientId: string, i: { name?: unknown; label?: unknown; address?: unknown }): Promise<string> {
-  if (!isUuid(clientId) || !(await pool.query(`select 1 from clients where id = $1`, [clientId])).rows[0]) throw new HttpError(404, "العميل غير موجود");
+  if (!isUuid(clientId) || !(await db.query(`select 1 from clients where id = $1`, [clientId])).rows[0]) throw new HttpError(404, "العميل غير موجود");
   const f = buildingFields(i);
-  return (await pool.query(`insert into buildings (client_id, name, label, address) values ($1,$2,$3,$4) returning id`,
+  return (await db.query(`insert into buildings (client_id, name, label, address) values ($1,$2,$3,$4) returning id`,
     [clientId, f.name, f.label, f.address])).rows[0].id;
 }
 export async function updateBuilding(id: string, i: { name?: unknown; label?: unknown; address?: unknown }): Promise<void> {
   if (!isUuid(id)) throw new HttpError(404, "المبنى غير موجود");
   const f = buildingFields(i);
-  const r = await pool.query(`update buildings set name = $2, label = $3, address = $4 where id = $1`, [id, f.name, f.label, f.address]);
+  const r = await db.query(`update buildings set name = $2, label = $3, address = $4 where id = $1`, [id, f.name, f.label, f.address]);
   if (!r.rowCount) throw new HttpError(404, "المبنى غير موجود (ربما حُذف)");
 }
 export async function deleteBuilding(id: string): Promise<string> {
   if (!isUuid(id)) throw new HttpError(404, "المبنى غير موجود");
-  const n = Number((await pool.query(`select count(*) n from elevators where building_id = $1`, [id])).rows[0].n);
+  const n = Number((await db.query(`select count(*) n from elevators where building_id = $1`, [id])).rows[0].n);
   if (n > 0) throw new HttpError(409, "في المبنى مصاعد مسجلة. احذفها أولاً.");
-  const r = (await pool.query(`delete from buildings b where id = $1 returning ${BUILDING_DISPLAY} as name`, [id])).rows[0];
+  const r = (await db.query(`delete from buildings b where id = $1 returning ${BUILDING_DISPLAY} as name`, [id])).rows[0];
   if (!r) throw new HttpError(404, "المبنى غير موجود (ربما حُذف)");
   return r.name;
 }
 
 /* ---------------- المصاعد ---------------- */
 export async function createElevator(buildingId: string, i: { name?: unknown; type?: unknown; floors?: unknown }): Promise<string> {
-  if (!isUuid(buildingId) || !(await pool.query(`select 1 from buildings where id = $1`, [buildingId])).rows[0]) throw new HttpError(404, "المبنى غير موجود");
+  if (!isUuid(buildingId) || !(await db.query(`select 1 from buildings where id = $1`, [buildingId])).rows[0]) throw new HttpError(404, "المبنى غير موجود");
   // serial_number من القيمة الافتراضية (التسلسل) — لا يُمرَّر
-  return (await pool.query(`insert into elevators (building_id, name_or_number, type, floors) values ($1,$2,$3,$4) returning id`,
+  return (await db.query(`insert into elevators (building_id, name_or_number, type, floors) values ($1,$2,$3,$4) returning id`,
     [buildingId, text(i.name, 100, "اسم المصعد أو رقمه", true), text(i.type, 100, "نوع المصعد"), floorsOf(i.floors)])).rows[0].id;
 }
 export async function updateElevator(id: string, i: { name?: unknown; type?: unknown; floors?: unknown }): Promise<void> {
   if (!isUuid(id)) throw new HttpError(404, "المصعد غير موجود");
   // تعديل بيانات المصعد من ملف العميل يُكملها: لم يعد بديلاً
-  const r = await pool.query(`update elevators set name_or_number = $2, type = $3, floors = $4, needs_details = false where id = $1`,
+  const r = await db.query(`update elevators set name_or_number = $2, type = $3, floors = $4, needs_details = false where id = $1`,
     [id, text(i.name, 100, "اسم المصعد أو رقمه", true), text(i.type, 100, "نوع المصعد"), floorsOf(i.floors)]);
   if (!r.rowCount) throw new HttpError(404, "المصعد غير موجود (ربما حُذف)");
 }
 /** لا يُحذف مصعد عليه بلاغات أو مشمول بعقد (يُفك من العقد أولاً) */
 export async function deleteElevator(id: string): Promise<string> {
   if (!isUuid(id)) throw new HttpError(404, "المصعد غير موجود");
-  const u = (await pool.query(`select (select count(*) from tickets where elevator_id = $1)::int as t, (select count(*) from contract_elevators_link where elevator_id = $1)::int as c`, [id])).rows[0];
+  const u = (await db.query(`select (select count(*) from tickets where elevator_id = $1)::int as t, (select count(*) from contract_elevators_link where elevator_id = $1)::int as c`, [id])).rows[0];
   if (u.t > 0) throw new HttpError(409, "على هذا المصعد بلاغات مسجلة، فلا يُحذف حفاظاً على سجله.");
   if (u.c > 0) throw new HttpError(409, "المصعد مشمول بعقد. أزله من «مباني ومصاعد العقد» في العقد أولاً.");
-  const r = (await pool.query(`delete from elevators where id = $1 returning name_or_number`, [id])).rows[0];
+  const r = (await db.query(`delete from elevators where id = $1 returning name_or_number`, [id])).rows[0];
   if (!r) throw new HttpError(404, "المصعد غير موجود (ربما حُذف)");
   return r.name_or_number;
 }
 
 /* ---------------- العقد ← المصاعد المشمولة ---------------- */
-type Q = Pick<PoolClient, "query">;
+type Q = Queryable;
 
 /** مصاعد عميل للاختيار (البلاغ) */
 export async function clientElevatorOptions(clientId: string): Promise<ElevatorOption[]> {
   if (!isUuid(clientId)) return [];
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select e.id, e.name_or_number, ${BUILDING_DISPLAY} as building from elevators e join buildings b on b.id = e.building_id where b.client_id = $1 order by b.name, b.label, e.name_or_number`, [clientId]);
   return rows.map((r) => ({ id: r.id, label: elevatorLabel(r.building, r.name_or_number), buildingName: r.building }));
 }
@@ -172,7 +172,7 @@ const ELEV_COLS = `b.id as b_id, ${BUILDING_DISPLAY} as b_name, b.address as b_a
 /** المصاعد المشمولة بالعقد، مجمّعة في مبانيها */
 export async function contractElevators(rootId: string): Promise<BuildingElevators[]> {
   if (!isUuid(rootId)) return [];
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select ${ELEV_COLS} from contract_elevators_link l join elevators e on e.id = l.elevator_id join buildings b on b.id = e.building_id
       where l.contract_root_id = $1 order by ${ELEVATOR_ORDER}`, [rootId]);
   return groupByBuilding(rows);
@@ -180,7 +180,7 @@ export async function contractElevators(rootId: string): Promise<BuildingElevato
 /** كل مصاعد العميل مجمّعة في مبانيها (لنافذة «ربط مصاعد») */
 export async function clientElevatorsByBuilding(clientId: string): Promise<BuildingElevators[]> {
   if (!isUuid(clientId)) return [];
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select ${ELEV_COLS} from elevators e join buildings b on b.id = e.building_id where b.client_id = $1 order by b.name, e.name_or_number, e.created_at`, [clientId]);
   return groupByBuilding(rows);
 }
@@ -344,7 +344,7 @@ export async function fillElevatorDetails(id: string, i: { plateSerial?: unknown
   const plate = i.plateSerial === undefined ? null : text(i.plateSerial, 100, "رقم لوحة المصعد");
   const type = i.type === undefined ? null : text(i.type, 100, "نوع المصعد");
   const floors = i.floors === undefined || i.floors === "" ? undefined : floorsOf(i.floors);
-  const r = await pool.query(
+  const r = await db.query(
     `update elevators set plate_serial = coalesce($2, plate_serial), type = coalesce($3, type),
             floors = case when $5::boolean then $4::int else floors end, needs_details = false where id = $1`,
     [id, plate, type, floors ?? null, floors !== undefined]);
@@ -354,19 +354,19 @@ export async function fillElevatorDetails(id: string, i: { plateSerial?: unknown
 /** «عدد المصاعد» في أحدث مراجعة للعقد (العدد الذي يُفرض عليه الاختيار) */
 export async function latestElevatorsCount(rootId: string): Promise<number> {
   if (!isUuid(rootId)) return 0;
-  return (await latestRevision(rootId, pool))?.typed ?? 0;
+  return (await latestRevision(rootId, db))?.typed ?? 0;
 }
 
 /** المصاعد تحت الصيانة الآن: المرتبطة بعقود معتمدة فعّالة (أساس الحدود والفوترة لكل مصعد لاحقاً) */
 export async function activeElevatorCount(): Promise<number> {
-  return Number((await pool.query(
+  return Number((await db.query(
     `select count(distinct l.elevator_id) n from contract_elevators_link l join contract_elevator_status s on s.root_id = l.contract_root_id where s.state = 'active'`)).rows[0].n);
 }
 
 export type ElevatorReview = { id: number; kind: ElevatorReviewKind; rootId: string; docId: string | null; serial: string | null; clientName: string; typed: number | null; linked: number | null; detail: string };
 /** بنود المراجعة المفتوحة (rootId: لعقد واحد) */
 export async function openElevatorReviews(rootId?: string): Promise<ElevatorReview[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select r.id, r.kind, r.contract_root_id, r.typed, r.linked, r.detail, d.id as doc_id, d.serial_number, coalesce(c.name, '') as client
        from elevator_reconciliation r
        left join lateral (select id, serial_number, client_id from documents where root_id = r.contract_root_id order by (status = 'confirmed') desc, revision desc limit 1) d on true
@@ -391,7 +391,7 @@ export type ContractSource = {
 /** عقود العميل مع بيانات المبنى منها، و linked = مصاعده مرتبطة بالعقد مسبقاً (أُضيفت) */
 export async function contractSources(clientId: string): Promise<ContractSource[]> {
   if (!isUuid(clientId)) return [];
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select distinct on (d.root_id) d.root_id, d.serial_number, d.status, coalesce(d.internal_name, '') internal_name, coalesce(d.project_location, '') location,
             coalesce(nullif(d.meta->>'elevatorsCount', ''), '0') elevators, coalesce(d.meta->>'elevatorType', '') elevator_type,
             exists (select 1 from contract_elevators_link l where l.contract_root_id = d.root_id) linked,
@@ -423,7 +423,7 @@ export async function buildingFromContract(clientId: string, rootId: string): Pr
 
 /** عقد المصعد للبلاغ: أحدث عقد معتمد فعّال يشمله (وإلا أحدث عقد يشمله) */
 export async function elevatorContract(elevatorId: string): Promise<string | null> {
-  const r = (await pool.query(
+  const r = (await db.query(
     `select l.contract_root_id from contract_elevators_link l ${CONTRACT}
       where l.elevator_id = $1 order by ${ACTIVE} desc, d.id desc limit 1`, [elevatorId])).rows[0];
   return r?.contract_root_id ?? null;

@@ -1,7 +1,7 @@
 import { cache } from "react";
-import type { PoolClient } from "pg";
-import { pool } from "./db";
+import { db, type Queryable, optionalTenantId, withTenant } from "./db";
 import { HttpError } from "./errors";
+import { soleTenantId } from "./tenants";
 import {
   bankGaps, brandName, companyVatError, crError, gapsText, ibanError, identityGaps, normalizeCr, normalizeIban,
   type CompanyProfile,
@@ -12,10 +12,10 @@ import { normalizeVat } from "./vat";
  * بيانات المنشأة (company_settings، صف واحد). لا هوية منشأة في الكود: الاسم والأرقام والبنك والشعار من هنا فقط (ترحيل 061).
  * التثبيت الجديد يبدأ فارغاً؛ اعتماد الوثائق والخطابات الرسمية يُرفض بـ 409 حتى تكتمل (requireCompanyIdentity / requireBankDetails).
  */
-type Q = Pick<PoolClient, "query">;
+type Q = Queryable;
 const s = (v: unknown) => (typeof v === "string" ? v : "");
 
-export async function loadCompany(q: Q = pool): Promise<CompanyProfile> {
+export async function loadCompany(q: Q = db): Promise<CompanyProfile> {
   const r = (await q.query(`select * from company_settings where id = 1`)).rows[0] ?? {};
   return {
     companyName: s(r.company_name), taxLegalName: s(r.tax_legal_name), vatNumber: s(r.vat_number), crNumber: s(r.cr_number),
@@ -27,27 +27,37 @@ export async function loadCompany(q: Q = pool): Promise<CompanyProfile> {
   };
 }
 
-/** الاسم والشعار والتواصل للواجهة (مرة واحدة لكل طلب). بلا قاعدة متاحة: اسم المنتج بلا شعار */
+/**
+ * الاسم والشعار والتواصل للواجهة (مرة واحدة لكل طلب). المستأجر: مستأجر الطلب، وقبل الدخول المنشأة الوحيدة في التثبيت إن وُجدت؛
+ * وإلا اسم المنتج بلا شعار. روابط الصور العامة تحمل رمز المنشأة (t=) فتُعرض بلا جلسة (صفحة الدخول ولوحة التلفاز).
+ */
 export const companyBrand = cache(async () => {
+  const neutral = { name: brandName(""), companyName: "", email: "", phone: "", logoUrl: null, logoHeaderUrl: null, iconUrl: null };
   try {
-    const r = (await pool.query(`select company_name, email, phone, logo_url, logo_header_url, icon_url from company_settings where id = 1`)).rows[0] ?? {};
-    return { name: brandName(r.company_name), companyName: s(r.company_name).trim(), email: s(r.email).trim(), phone: s(r.phone).trim(),
-      logoUrl: s(r.logo_url).trim() || null, logoHeaderUrl: s(r.logo_header_url).trim() || null, iconUrl: s(r.icon_url).trim() || null };
+    const tenantId = (await optionalTenantId()) ?? (await soleTenantId());
+    if (!tenantId) return neutral;
+    return await withTenant(tenantId, async () => {
+      const r = (await db.query(`select c.company_name, c.email, c.phone, c.logo_url, c.logo_header_url, c.icon_url, t.slug
+                                   from company_settings c join tenants t on t.id = c.tenant_id`)).rows[0] ?? {};
+      const pub = (u: unknown) => { const v = s(u).trim(); return v ? `${v}${v.includes("?") ? "&" : "?"}t=${encodeURIComponent(s(r.slug))}` : null; };
+      return { name: brandName(r.company_name), companyName: s(r.company_name).trim(), email: s(r.email).trim(), phone: s(r.phone).trim(),
+        logoUrl: pub(r.logo_url), logoHeaderUrl: pub(r.logo_header_url), iconUrl: pub(r.icon_url) };
+    });
   } catch {
-    return { name: brandName(""), companyName: "", email: "", phone: "", logoUrl: null, logoHeaderUrl: null, iconUrl: null };
+    return neutral;
   }
 });
 
 const FIX = "أكملها من «الإدارة ← بيانات المنشأة».";
 /** يرفض (409) ما يصدر باسم المنشأة رسمياً إن نقصت هويتها. docVatRate: نسبة ضريبة الوثيقة إن اختلفت */
-export async function requireCompanyIdentity(q: Q = pool, docVatRate?: number): Promise<CompanyProfile> {
+export async function requireCompanyIdentity(q: Q = db, docVatRate?: number): Promise<CompanyProfile> {
   const p = await loadCompany(q);
   const gaps = identityGaps(p, docVatRate);
   if (gaps.length) throw new HttpError(409, `بيانات المنشأة ناقصة (${gapsText(gaps)}). ${FIX}`);
   return p;
 }
 /** خطاب المطالبة المالية: الهوية وبيانات البنك معاً */
-export async function requireBankDetails(q: Q = pool): Promise<CompanyProfile> {
+export async function requireBankDetails(q: Q = db): Promise<CompanyProfile> {
   const p = await requireCompanyIdentity(q);
   const gaps = bankGaps(p);
   if (gaps.length) throw new HttpError(409, `بيانات البنك لخطاب المطالبة ناقصة (${gapsText(gaps)}). ${FIX}`);
@@ -55,7 +65,7 @@ export async function requireBankDetails(q: Q = pool): Promise<CompanyProfile> {
 }
 
 /** ما ينقص الآن (للتنبيه في الواجهة) */
-export async function companyStatus(q: Q = pool) {
+export async function companyStatus(q: Q = db) {
   const p = await loadCompany(q);
   return { identity: identityGaps(p), bank: bankGaps(p) };
 }
@@ -98,7 +108,7 @@ export function checkCompanyInput(raw: Record<string, unknown>, vatRate: number)
 }
 
 /** يحفظ بيانات المنشأة ويعيد الحقول التي تغيّرت (للسجل). configured_at يُضبط عند الاكتمال ويُمحى إن نقصت الهوية */
-export async function updateCompany(input: CompanyInput, q: Q = pool): Promise<{ changed: (keyof CompanyInput)[]; profile: CompanyProfile }> {
+export async function updateCompany(input: CompanyInput, q: Q = db): Promise<{ changed: (keyof CompanyInput)[]; profile: CompanyProfile }> {
   const before = await loadCompany(q);
   const changed = (Object.keys(input) as (keyof CompanyInput)[]).filter((k) => input[k] !== before[k]);
   const complete = identityGaps({ ...before, ...input }).length === 0;

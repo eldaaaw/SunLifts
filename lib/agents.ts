@@ -1,4 +1,4 @@
-import { pool, withTx, type Queryable } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { toDateStr, todayRiyadh } from "./dates";
 import { HttpError } from "./errors";
 
@@ -82,18 +82,18 @@ const mapPayment = (r: PaymentRow): Payment => ({ id: r.id, rootId: r.root_id, a
 
 /* ---------------- المناديب ---------------- */
 export async function listAgents(includeInactive = false): Promise<Agent[]> {
-  const { rows } = await pool.query(`select * from agents ${includeInactive ? "" : "where active"} order by active desc, name`);
+  const { rows } = await db.query(`select * from agents ${includeInactive ? "" : "where active"} order by active desc, name`);
   return rows.map(mapAgent);
 }
 export async function getAgent(id: string): Promise<Agent | null> {
-  const { rows } = await pool.query(`select * from agents where id = $1`, [id]);
+  const { rows } = await db.query(`select * from agents where id = $1`, [id]);
   return rows[0] ? mapAgent(rows[0]) : null;
 }
 export async function createAgent(i: { name: string; phone?: string; defaultPercent?: number | null; notes?: string }): Promise<Agent> {
   const name = i.name?.trim();
   if (!name) throw new HttpError(400, "اسم المندوب مطلوب");
   if (i.defaultPercent != null && (i.defaultPercent < 0 || i.defaultPercent > 100)) throw new HttpError(400, "النسبة بين 0 و100");
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `insert into agents (name, phone, default_percent, notes) values ($1,$2,$3,$4) returning *`,
     [name, i.phone?.trim() || null, i.defaultPercent ?? null, i.notes?.trim() || null]
   );
@@ -106,7 +106,7 @@ export async function updateAgent(id: string, i: Partial<{ name: string; phone: 
   if (!name) throw new HttpError(400, "اسم المندوب مطلوب");
   const dp = i.defaultPercent === undefined ? cur.defaultPercent : i.defaultPercent;
   if (dp != null && (dp < 0 || dp > 100)) throw new HttpError(400, "النسبة بين 0 و100");
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `update agents set name=$2, phone=$3, default_percent=$4, notes=$5, active=$6 where id=$1 returning *`,
     [id, name, (i.phone ?? cur.phone).trim() || null, dp, (i.notes ?? cur.notes).trim() || null, i.active ?? cur.active]
   );
@@ -115,14 +115,14 @@ export async function updateAgent(id: string, i: Partial<{ name: string; phone: 
 
 /** حذف مندوب لا عقود له. من لعقوده عمولات يُوقَف (نشط=لا) بدل الحذف كي لا تضيع سجلات العمولات */
 export async function deleteAgent(id: string): Promise<void> {
-  const n = Number((await pool.query(`select count(*) n from commissions where agent_id = $1`, [id])).rows[0].n);
+  const n = Number((await db.query(`select count(*) n from commissions where agent_id = $1`, [id])).rows[0].n);
   if (n > 0) throw new HttpError(409, `لهذا المندوب ${n} عقد/عمولة. لا يُحذف حفاظاً على سجل العمولات، أوقفه (ألغِ «نشط») ليختفي من القوائم.`);
-  const r = await pool.query(`delete from agents where id = $1`, [id]);
+  const r = await db.query(`delete from agents where id = $1`, [id]);
   if (r.rowCount === 0) throw new HttpError(404, "المندوب غير موجود");
 }
 
 export async function getAgentSummaries(): Promise<AgentSummary[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `with ${CUR}
      select a.*,
             count(l.root_id) filter (where l.official)::int as contracts,
@@ -140,27 +140,27 @@ export async function getAgentSummaries(): Promise<AgentSummary[]> {
 }
 
 export async function getAgentLines(agentId: string): Promise<CommissionLine[]> {
-  const { rows } = await pool.query(`with ${CUR} select * from lines where agent_id = $1 order by root_date desc, serial_number desc nulls last`, [agentId]);
+  const { rows } = await db.query(`with ${CUR} select * from lines where agent_id = $1 order by root_date desc, serial_number desc nulls last`, [agentId]);
   return rows.map(mapLine);
 }
 
 /** كل أسطر العمولات (لتقرير المناديب) */
 export async function getAllCommissionLines(): Promise<CommissionLine[]> {
-  const { rows } = await pool.query(`with ${CUR} select l.*, a.name as agent_name from lines l join agents a on a.id = l.agent_id order by a.name, l.root_date desc, l.serial_number desc nulls last`);
+  const { rows } = await db.query(`with ${CUR} select l.*, a.name as agent_name from lines l join agents a on a.id = l.agent_id order by a.name, l.root_date desc, l.serial_number desc nulls last`);
   return rows.map(mapLine);
 }
 
 export async function getPayments(rootIds: string[]): Promise<Record<string, Payment[]>> {
   const out: Record<string, Payment[]> = {};
   if (!rootIds.length) return out;
-  const { rows } = await pool.query(`select * from commission_payments where root_id = any($1::uuid[]) order by paid_on desc, created_at desc`, [rootIds]);
+  const { rows } = await db.query(`select * from commission_payments where root_id = any($1::uuid[]) order by paid_on desc, created_at desc`, [rootIds]);
   for (const r of rows) (out[r.root_id] ??= []).push(mapPayment(r));
   return out;
 }
 
 /** عمولة عقد واحد (أو null إن لم يكن له مندوب) مع دفعاتها */
 export async function getCommission(rootId: string): Promise<{ line: CommissionLine; agent: Agent; payments: Payment[] } | null> {
-  const { rows } = await pool.query(`with ${CUR} select l.*, a.name as agent_name from lines l join agents a on a.id = l.agent_id where l.root_id = $1`, [rootId]);
+  const { rows } = await db.query(`with ${CUR} select l.*, a.name as agent_name from lines l join agents a on a.id = l.agent_id where l.root_id = $1`, [rootId]);
   if (!rows[0]) return null;
   const agent = await getAgent(rows[0].agent_id);
   return { line: mapLine(rows[0]), agent: agent!, payments: (await getPayments([rootId]))[rootId] ?? [] };
@@ -203,7 +203,7 @@ export const setCommission = (rootId: string, agentId: string | undefined, basis
 export type Adjustment = { id: string; amount: number; reason: string; by: string; at: string };
 
 export async function getAdjustments(rootId: string): Promise<Adjustment[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select a.id, a.amount, a.reason, coalesce(u.display_name, '') as by, a.created_at from commission_adjustments a left join users u on u.id = a.created_by
       where a.commission_root_id = $1 order by a.created_at desc`, [rootId]);
   return rows.map((r) => ({ id: r.id, amount: num(r.amount), reason: r.reason, by: r.by, at: new Date(r.created_at).toISOString() }));
@@ -214,12 +214,12 @@ export async function addAdjustment(rootId: string, amount: number, reason: stri
   if (!Number.isFinite(a) || a === 0 || Math.abs(a) > 99_999_999) throw new HttpError(400, "مبلغ التسوية يجب أن يكون رقماً غير صفر");
   if (!why) throw new HttpError(400, "اكتب سبب التسوية");
   if (why.length > 500) throw new HttpError(400, "سبب التسوية طويل جداً (الحد 500 حرف)");
-  if (!(await pool.query(`select 1 from commissions where root_id = $1`, [rootId])).rows[0]) throw new HttpError(404, "لا توجد عمولة لهذا العقد (عيّن مندوباً أولاً)");
-  await pool.query(`insert into commission_adjustments (commission_root_id, amount, reason, created_by) values ($1,$2,$3,$4)`, [rootId, a, why, by]);
+  if (!(await db.query(`select 1 from commissions where root_id = $1`, [rootId])).rows[0]) throw new HttpError(404, "لا توجد عمولة لهذا العقد (عيّن مندوباً أولاً)");
+  await db.query(`insert into commission_adjustments (commission_root_id, amount, reason, created_by) values ($1,$2,$3,$4)`, [rootId, a, why, by]);
 }
 export async function deleteAdjustment(id: string): Promise<string> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new HttpError(404, "التسوية غير موجودة");
-  const r = (await pool.query(`delete from commission_adjustments where id = $1 returning commission_root_id`, [id])).rows[0];
+  const r = (await db.query(`delete from commission_adjustments where id = $1 returning commission_root_id`, [id])).rows[0];
   if (!r) throw new HttpError(404, "التسوية غير موجودة (ربما حُذفت)");
   return r.commission_root_id;
 }
@@ -240,6 +240,6 @@ export async function addPayment(rootId: string, amount: number, paidOn?: string
   });
 }
 export async function deletePayment(id: string): Promise<void> {
-  const r = await pool.query(`delete from commission_payments where id = $1`, [id]);
+  const r = await db.query(`delete from commission_payments where id = $1`, [id]);
   if (!r.rowCount) throw new HttpError(404, "الدفعة غير موجودة");
 }

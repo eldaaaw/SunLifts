@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { HttpError } from "./errors";
 import { loadSettings } from "./documents";
 import { requireBankDetails } from "./company";
@@ -14,7 +14,7 @@ import type { ClaimData } from "@/components/claim-sheet";
  */
 export async function claimData(invoiceId: string, full = true): Promise<ClaimData> {
   if (!/^[0-9a-f-]{36}$/i.test(invoiceId)) throw new HttpError(404, "المطالبة غير موجودة");
-  const r = (await pool.query(
+  const r = (await db.query(
     `select i.number, i.amount, i.net_amount, i.vat_amount, i.vat_rate, i.issued_at, i.due_date::text as due_date, c.name as client, d.serial_number, d.issue_date, d.doc_type
        from invoices i join clients c on c.id = i.client_id
        left join lateral (select serial_number, issue_date, doc_type from documents where root_id = coalesce(i.quote_root_id, i.contract_root_id)

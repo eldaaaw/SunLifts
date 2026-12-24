@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PoolClient } from "pg";
-import { pool } from "./db";
+import { db, type Queryable } from "./db";
 import { sha256, storage, storageKey } from "./storage";
 
 /**
@@ -13,12 +12,12 @@ import { sha256, storage, storageKey } from "./storage";
  *  الكنّاس لا يحذف ملفاً ما زال صف يشير إليه أبداً (تحقق قبل كل حذف).
  */
 export const RESERVE_MINUTES = 60;
-type Q = Pick<PoolClient, "query">;
+type Q = Queryable;
 
 /** يرفع ملفاً جديداً بمفتاح فريد تحت prefix بعد حجز تنظيفه. على المستدعي claimStored داخل معاملة الصف */
 export async function storeNew(prefix: string, mime: string, data: Buffer): Promise<{ key: string; sha256: string; size: number }> {
   const key = storageKey(prefix, randomUUID());
-  await pool.query(`insert into storage_gc (key, delete_after, reason) values ($1, now() + make_interval(mins => $2), 'pending')`, [key, RESERVE_MINUTES]);
+  await db.query(`insert into storage_gc (key, delete_after, reason) values ($1, now() + make_interval(mins => $2), 'pending')`, [key, RESERVE_MINUTES]);
   await storage.put(key, mime, data);       // إن فشل الرفع يبقى الحجز ويُكنس (حذف مفتاح غير موجود لا يضر)
   return { key, sha256: sha256(data), size: data.length };
 }
@@ -32,13 +31,13 @@ export async function discardStored(...keys: string[]): Promise<void> {
     try {
       if (await isReferenced(key)) continue;
       await storage.delete(key);
-      await pool.query(`delete from storage_gc where key = $1`, [key]);
+      await db.query(`delete from storage_gc where key = $1`, [key]);
     } catch (e) { console.error("[storage] discard failed", key, (e as Error).message); }
   }
 }
 
 /** هل يشير صف إلى المفتاح؟ (كل جداول الملفات) */
-export async function isReferenced(key: string, q: Q = pool): Promise<boolean> {
+export async function isReferenced(key: string, q: Q = db): Promise<boolean> {
   return (await q.query(
     `select exists (select 1 from inspection_photos where storage_key = $1)
          or exists (select 1 from client_blacklist_files where storage_key = $1)
@@ -52,7 +51,7 @@ export type SweepResult = { deleted: number; kept: number; failed: number };
  * ويحذف الملف ثم صفه في الطابور؛ المُشار إليه يُزال من الطابور فقط، والفاشل يُعاد بعد 10 دقائق مع آخر خطأ.
  */
 export async function sweepDue(limit = 100): Promise<SweepResult> {
-  const due = (await pool.query(
+  const due = (await db.query(
     `update storage_gc set delete_after = now() + interval '10 minutes', attempts = attempts + 1
       where key in (select key from storage_gc where delete_after <= now() order by delete_after limit $1 for update skip locked)
       returning key`, [limit])).rows.map((r) => r.key as string);
@@ -61,10 +60,10 @@ export async function sweepDue(limit = 100): Promise<SweepResult> {
     try {
       if (await isReferenced(key)) { out.kept++; }
       else { await storage.delete(key); out.deleted++; }
-      await pool.query(`delete from storage_gc where key = $1`, [key]);
+      await db.query(`delete from storage_gc where key = $1`, [key]);
     } catch (e) {
       out.failed++;
-      await pool.query(`update storage_gc set last_error = $2 where key = $1`, [key, String((e as Error).message).slice(0, 300)]).catch(() => null);
+      await db.query(`update storage_gc set last_error = $2 where key = $1`, [key, String((e as Error).message).slice(0, 300)]).catch(() => null);
     }
   }
   return out;

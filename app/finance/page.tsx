@@ -5,7 +5,7 @@ import { Receipt, Wallet } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { pageGuard } from "@/lib/auth";
 import { can } from "@/lib/permissions";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { SIGNED_SQL } from "@/lib/accounts";
 import Link from "next/link";
 import { FINANCE_LOG_LIMIT, financeLog, financeSummary } from "@/lib/ledger";
@@ -44,7 +44,7 @@ export default async function FinancePage() {
   // نظرة عامة (الإجماليات وأحدث الحركات) وسجل المعاملات الموحّد، معاً من قاعدة البيانات
   const [k, activity, f, log] = await Promise.all([financeKpis(), financeActivity(5), financeSummary(), financeLog()]);
   // الحسابات الجارية: على الأشخاص لنا / علينا لهم (لمن يراها)
-  const acc = can(me, "accounts.view") ? (await pool.query(
+  const acc = can(me, "accounts.view") ? (await db.query(
     `select coalesce(sum(b) filter (where b > 0), 0)::float8 owes, coalesce(-sum(b) filter (where b < 0), 0)::float8 owed
        from (select sum(${SIGNED_SQL()}) b from party_entries e group by e.party_id) x`)).rows[0] as { owes: number; owed: number } : null;
   const contractLink = (docId: string | null, serial: string | null) =>

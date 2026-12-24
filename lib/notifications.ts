@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { can, type SessionUser } from "./permissions";
 import { CD_REMIND_DAYS } from "./tracking-labels";
 import { inspectionNoticeRows } from "./inspections";
@@ -37,7 +37,7 @@ export async function getNotices(user: SessionUser, today: string): Promise<Noti
   const out: Notices = { active: [], scheduled: [] };
 
   if (can(user, "contracts.view")) {
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `select b.doc_id as id, b.root_id, b.serial_number, b.outstanding, c.name as client, r.issue_date,
               t.remind_on, t.cd_filed_at, t.cd_ref, t.cd_ack_at, t.payment_note
          from contract_balances b join documents r on r.id = b.root_id join clients c on c.id = b.client_id
@@ -62,7 +62,7 @@ export async function getNotices(user: SessionUser, today: string): Promise<Noti
   }
 
   if (can(user, "quotes.view")) {
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `select d.id, d.root_id, d.serial_number, d.total, c.name as client, q.status_changed_at, q.note
          from documents d join clients c on c.id = d.client_id join quote_tracking q on q.root_id = d.root_id
         where d.status = 'confirmed' and d.doc_type = 'quote' and q.status = 'sent'

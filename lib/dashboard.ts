@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { toDateStr } from "./dates";
 import { getAgentSummaries } from "./agents";
 import { QUOTE_STATUSES, quoteApprovalRate, type ContractState, type PaymentStatus, type QuoteStatus } from "./tracking-labels";
@@ -39,36 +39,36 @@ export async function getDashboard(year: number, today: string): Promise<Dashboa
                 where d.status = 'confirmed' and (d.doc_type <> 'contract' or coalesce(t.state, 'active') <> 'cancelled')`;
 
   const [months, cancelled, active, expiring, yearsQ, agents, status, acts, qst] = await Promise.all([
-    pool.query(
+    db.query(
       `select d.doc_type::text as t, extract(month from r.issue_date)::int as m, count(*)::int as n,
               coalesce(sum(d.subtotal),0) as sub, coalesce(sum(d.total),0) as tot
          ${base} and extract(year from r.issue_date) = $1 group by 1, 2`, [year]),
-    pool.query(
+    db.query(
       `select count(*)::int as n, coalesce(sum(d.subtotal),0) as v
          from documents d join documents r on r.id = d.root_id join contract_tracking t on t.root_id = d.root_id
         where d.status = 'confirmed' and d.doc_type = 'contract' and t.state = 'cancelled' and extract(year from r.issue_date) = $1`, [year]),
-    pool.query(
+    db.query(
       `select count(*)::int as n, coalesce(sum(d.subtotal),0) as v ${base} and d.doc_type = 'contract'
           and coalesce(t.state, 'active') = 'active' and nullif(d.meta->>'endDate','')::date >= $1::date`, [today]),
-    pool.query(
+    db.query(
       `select d.id, d.serial_number, c.name as client, nullif(d.meta->>'endDate','')::date as end_date,
               (nullif(d.meta->>'endDate','')::date - $1::date)::int as days_left
          from documents d join clients c on c.id = d.client_id left join contract_tracking t on t.root_id = d.root_id
         where d.status = 'confirmed' and d.doc_type = 'contract' and coalesce(t.state, 'active') <> 'cancelled'
           and nullif(d.meta->>'endDate','')::date between $1::date and ($1::date + 60)
         order by 5, d.serial_number`, [today]),
-    pool.query(`select distinct extract(year from r.issue_date)::int as y from documents d join documents r on r.id = d.root_id where d.status = 'confirmed' order by 1 desc`),
+    db.query(`select distinct extract(year from r.issue_date)::int as y from documents d join documents r on r.id = d.root_id where d.status = 'confirmed' order by 1 desc`),
     getAgentSummaries(),
-    pool.query(
+    db.query(
       // الحالة والمتبقي من السجل المالي (contract_balances): المصدر نفسه لصفحة «المالية»، فيتطابق المتبقي فيهما
       `select state, payment as pay, count(*)::int as n, coalesce(sum(value_net),0) as v, coalesce(sum(outstanding),0) as o
          from contract_balances group by 1, 2`),
-    pool.query(
+    db.query(
       `select lower(btrim(d.meta->'attachments'->>'activity')) as name, count(*)::int as n, coalesce(sum(d.subtotal),0) as v
          ${base} and d.doc_type = 'contract' and extract(year from r.issue_date) = $1
           and btrim(coalesce(d.meta->'attachments'->>'activity','')) <> ''
         group by 1 order by 2 desc, 3 desc limit 6`, [year]),
-    pool.query(
+    db.query(
       `select coalesce(qt.status, 'prepared') as status, count(*)::int as n, coalesce(sum(d.subtotal),0) as v, coalesce(sum(d.total),0) as t
          from documents d join documents r on r.id = d.root_id left join quote_tracking qt on qt.root_id = d.root_id
         where d.status = 'confirmed' and d.doc_type = 'quote' and extract(year from r.issue_date) = $1 group by 1`, [year]),

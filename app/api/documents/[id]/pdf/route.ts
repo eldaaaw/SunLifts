@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { renderPdf } from "@/lib/pdf";
 import { handleError } from "@/lib/http";
 import { HttpError } from "@/lib/documents";
@@ -24,7 +24,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const part = new URL(req.url).searchParams.get("part") ?? "contract";
     if (!isPart(part)) throw new HttpError(400, "part غير صالح");
 
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `select d.status, d.serial_number, d.doc_type, c.name as client_name, nullif(btrim(d.internal_name), '') as building
          from documents d left join clients c on c.id = d.client_id where d.id=$1`, [id]);
     if (!rows[0]) throw new HttpError(404, "الوثيقة غير موجودة");

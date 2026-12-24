@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db, unbound, unboundTx } from "./db";
 
 /**
  * حماية الدخول من التخمين (جدول auth_throttle، ترحيل 057). في Postgres لا في الذاكرة: تبقى بعد إعادة التشغيل،
@@ -51,7 +51,7 @@ export function nextState(prev: ThrottleState | null, now: Date, policy: Policy)
 /** أبعد قفل سارٍ بين المفاتيح، أو null. المحاولة المقفلة تُرفض قبل فحص كلمة المرور ولا تُحسب */
 export async function checkThrottle(keys: string[], now = new Date()): Promise<{ key: string; retryAfterSec: number } | null> {
   if (!keys.length) return null;
-  const r = (await pool.query<{ key: string; blocked_until: Date }>(
+  const r = (await unbound.query<{ key: string; blocked_until: Date }>(
     `select key, blocked_until from auth_throttle where key = any($1) and blocked_until > $2 order by blocked_until desc limit 1`, [keys, now])).rows[0];
   return r ? { key: r.key, retryAfterSec: Math.max(1, Math.ceil((r.blocked_until.getTime() - now.getTime()) / 1000)) } : null;
 }
@@ -61,9 +61,7 @@ export type FailureResult = { key: string; failures: number; blockedUntil: Date 
 /** يسجّل محاولة خاطئة في كل الدلاء معاً (معاملة واحدة، بترتيب ثابت للمفاتيح فلا تتعارض الأقفال) */
 export async function recordFailure(buckets: Bucket[], now = new Date()): Promise<FailureResult[]> {
   if (!buckets.length) return [];
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
+  return unboundTx(async (client) => {
     const out: FailureResult[] = [];
     for (const b of [...buckets].sort((x, y) => x.key.localeCompare(y.key))) {
       await client.query(
@@ -80,22 +78,18 @@ export async function recordFailure(buckets: Bucket[], now = new Date()): Promis
       out.push({ key: b.key, failures: next.failures, blockedUntil: next.blockedUntil,
         newlyBlocked: !!next.blockedUntil && !(prev?.blockedUntil && prev.blockedUntil.getTime() > now.getTime()) });
     }
-    await client.query("commit");
     return out;
-  } catch (e) {
-    await client.query("rollback").catch(() => {});
-    throw e;
-  } finally { client.release(); }
+  });
 }
 
 /** دخول ناجح: يُمسح الدلو الذي استُعمل فقط (لا دلو العنوان، ولا دلو الحساب عند الدخول من جهاز معروف) */
 export async function recordSuccess(keys: string[]) {
-  if (keys.length) await pool.query(`delete from auth_throttle where key = any($1)`, [keys]);
+  if (keys.length) await unbound.query(`delete from auth_throttle where key = any($1)`, [keys]);
 }
 
 /** يحذف الصفوف التي لم تعد تؤثر (لا قفل سارٍ، وآخر خطأ أقدم من أطول مدة تذكّر) */
 export async function pruneThrottle(now = new Date()) {
-  await pool.query(`delete from auth_throttle where last_failure_at < $1 and (blocked_until is null or blocked_until <= $2)`,
+  await unbound.query(`delete from auth_throttle where last_failure_at < $1 and (blocked_until is null or blocked_until <= $2)`,
     [new Date(now.getTime() - MAX_MEMORY_MS), now]);
 }
 
@@ -104,8 +98,8 @@ export async function pruneThrottle(now = new Date()) {
  * دلاء العناوين لا تُمسّ (تخص كل من يشارك العنوان).
  */
 export async function clearLoginThrottle(username: string): Promise<number> {
-  const u = (await pool.query<{ id: string }>(`select id from users where lower(username) = $1`, [normalizeUsername(username)])).rows[0];
-  const r = await pool.query(
+  const u = (await db.query<{ id: string }>(`select id from users where lower(username) = $1`, [normalizeUsername(username)])).rows[0];
+  const r = await unbound.query(
     `delete from auth_throttle where key = $1 or ($2::text is not null and (key = 'confirm:' || $2 or key like 'dev:%:' || $2))`,
     [throttleKey.account(username), u?.id ?? null]);
   return r.rowCount ?? 0;

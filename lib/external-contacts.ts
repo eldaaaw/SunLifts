@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import { AVAILABILITIES, EXTERNAL_KINDS, type Availability, type ExternalContact, type ExternalKind } from "./external-labels";
 
@@ -18,7 +18,7 @@ const toContact = (r: Row): ExternalContact => ({
 
 /** القائمة كاملة. withMoney = false (لمن لا يدير المستخدمين) يُخفي المستحقات وتكلفة الزيارة من الخادم نفسه */
 export async function listExternalContacts(withMoney: boolean): Promise<ExternalContact[]> {
-  const rows = (await pool.query<Row>(`select id, kind, name, trade, company, phone, location, visit_cost, dues, availability, rating, history, note,
+  const rows = (await db.query<Row>(`select id, kind, name, trade, company, phone, location, visit_cost, dues, availability, rating, history, note,
             array(select s.catalog_item_id::text from supplier_catalog_items s where s.contact_id = e.id) as catalog_item_ids
        from external_contacts e order by kind, name`)).rows.map(toContact);
   return withMoney ? rows : rows.map((c) => ({ ...c, visitCost: null, dues: 0 }));
@@ -84,7 +84,7 @@ export async function updateExternal(id: string, i: ExternalInput): Promise<void
 }
 export async function deleteExternal(id: string): Promise<string> {
   if (!isUuid(id)) throw new HttpError(404, "الجهة غير موجودة");
-  const r = await pool.query<{ name: string }>(`delete from external_contacts where id = $1 returning name`, [id]).catch((e) => {
+  const r = await db.query<{ name: string }>(`delete from external_contacts where id = $1 returning name`, [id]).catch((e) => {
     if (e.code === "23503") throw new HttpError(409, "لهذه الجهة تعاملات مسجلة على عقود، فلا تُحذف حفاظاً على سجل التكاليف.");
     throw e;
   });

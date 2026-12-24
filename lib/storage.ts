@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { pool } from "./db";
+import { db, unbound } from "./db";
 import { HttpError } from "./errors";
 import { s3ConfigFromEnv, s3Driver } from "./storage-s3";
 
@@ -42,22 +42,22 @@ const row = (r: { key: string; mime: string; size: number; sha256: string; creat
 
 export const postgresDriver: StorageDriver = {
   async put(key, mime, data) {
-    const r = await pool.query(
+    const r = await db.query(
       `insert into stored_files (key, mime, size, sha256, data) values ($1, $2, $3, $4, $5)
        on conflict (key) do update set mime = excluded.mime, size = excluded.size, sha256 = excluded.sha256, data = excluded.data, created_at = now()
        returning key, mime, size, sha256, created_at`, [key, mime, data.length, sha256(data), data]);
     return row(r.rows[0]);
   },
   async get(key) {
-    const r = (await pool.query(`select key, mime, size, sha256, created_at, data from stored_files where key = $1`, [key])).rows[0];
+    const r = (await db.query(`select key, mime, size, sha256, created_at, data from stored_files where key = $1`, [key])).rows[0];
     return r ? { ...row(r), data: r.data } : null;
   },
   async head(key) {
-    const r = (await pool.query(`select key, mime, size, sha256, created_at from stored_files where key = $1`, [key])).rows[0];
+    const r = (await db.query(`select key, mime, size, sha256, created_at from stored_files where key = $1`, [key])).rows[0];
     return r ? row(r) : null;
   },
-  async delete(key) { await pool.query(`delete from stored_files where key = $1`, [key]); },
-  async probe() { await pool.query(`select 1 from stored_files limit 1`); },
+  async delete(key) { await db.query(`delete from stored_files where key = $1`, [key]); },
+  async probe() { await unbound.query(`select 1`); },
 };
 
 export type DriverName = "postgres" | "s3";

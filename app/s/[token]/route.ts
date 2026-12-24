@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { pool } from "@/lib/db";
+import { db, withTenant } from "@/lib/db";
 import { renderPdf } from "@/lib/pdf";
 import { verifyShare } from "@/lib/share";
 import { clientIp } from "@/lib/client-ip";
@@ -17,18 +17,23 @@ const gone = (status: number) => new NextResponse(status === 429 ? "طلبات �
 
 export async function GET(_req: Request, { params }: { params: Promise<{ token: string }> }) {
   if (limiter.hit((await clientIp()) ?? "unknown")) return gone(429);   // بلا server.mjs (التطوير فقط) حدّ واحد مشترك
-  const id = verifyShare((await params).token);
-  if (!id) return gone(404);
+  const link = verifyShare((await params).token);
+  if (!link) return gone(404);
+  return withTenant(link.tenantId, () => serve(link.tenantId, link.docId));
+}
+
+async function serve(tenantId: string, id: string): Promise<NextResponse> {
   // نسخة العميل: اسم المبنى في اسم الملف فقط إن اختير إظهاره في العقد (وإلا هو داخلي)
-  const doc = (await pool.query(
+  const doc = (await db.query(
     `select d.status, d.serial_number, c.name as client_name,
             case when (d.meta->>'showBuildingName')::boolean then nullif(btrim(d.internal_name), '') end as building
        from documents d left join clients c on c.id = d.client_id where d.id = $1`, [id])).rows[0];
   if (!doc || doc.status === "draft") return gone(404);
-  let hit = cache.get(id);
+  const cacheKey = `${tenantId}:${id}`;
+  let hit = cache.get(cacheKey);
   if (!hit || Date.now() - hit.at > 600_000) {
     hit = { pdf: await renderPdf(id, "full", "contract"), at: Date.now() };    // نسخة العميل فقط: لا مرفقات ولا نسخة داخلية
-    cache.set(id, hit);
+    cache.set(cacheKey, hit);
     if (cache.size > 20) cache.delete(cache.keys().next().value!);
   }
   return new NextResponse(new Uint8Array(hit.pdf), {

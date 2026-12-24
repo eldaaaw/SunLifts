@@ -1,4 +1,4 @@
-import { pool, withTx, type Queryable } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { balanceOf } from "./balances";
 import { DEFAULT_TRACKING, INSTALLMENTS_MAX, isContractState, type Tracking } from "./tracking-labels";
@@ -11,7 +11,7 @@ const d = (v: unknown) => (v ? String(v).slice(0, 10) : "");
  * غياب الصف = القيم الافتراضية (العقد فعّال). حالة السداد والدفعات المغطّاة ورصيد العقد محسوبة من السجل المالي
  * (contract_balances، ترحيل 058)؛ لا عمود يدوي لها (حُذفت الأعمدة القديمة في 065).
  */
-export async function getTracking(rootId: string, q: Queryable = pool): Promise<Tracking> {
+export async function getTracking(rootId: string, q: Queryable = db): Promise<Tracking> {
   const [{ rows }, bal] = await Promise.all([
     q.query(`select payment_note, state, remind_on, cd_filed_at, cd_ref, cd_note, cd_ack_at, requires_periodic_visits, installments_total from contract_tracking where root_id = $1`, [rootId]),
     q.query(`select * from contract_balances where root_id = $1`, [rootId]),
@@ -78,5 +78,5 @@ export async function upsertTracking(q: Queryable, rootId: string, t: TrackingPa
 export const setTracking = async (rootId: string, t: TrackingPatch) => {
   await withTx((c) => upsertTracking(c, rootId, t));
   // Run after commit so the global scheduler lock never conflicts with a document edit.
-  await pool.query('select generate_monthly_visits()');
+  await db.query('select generate_monthly_visits()');
 };

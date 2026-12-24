@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { pool } from "@/lib/db";
+import { unbound } from "@/lib/db";
 import { missingSecrets } from "@/lib/secrets";
 import { shimActive } from "@/lib/client-ip";
 import { storage, storageConfigProblems } from "@/lib/storage";
@@ -29,7 +29,7 @@ export async function GET(req: Request) {
     for (const p of problems) console.error(`[health] ${p}`);
     return NextResponse.json({ ok: false }, { status: 503 });
   }
-  try { await pool.query("select 1"); }
+  try { await unbound.query("select 1"); }
   catch { return NextResponse.json({ ok: false }, { status: 503 }); }
   if (new URL(req.url).searchParams.get("storage") === "1") {
     const ok = await storageReachable();

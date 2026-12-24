@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -34,6 +34,8 @@ let seq = 0;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   db = await import("../lib/db");
   bal = await import("../lib/balances");
   ledger = await import("../lib/ledger");
@@ -47,40 +49,41 @@ before(async () => {
   importer = await import("../lib/contract-import");
   importFormat = await import("../lib/contract-import-format");
   labels = await import("../lib/tracking-labels");
-  clientId = (await db.pool.query(`insert into clients (name) values ('عميل الأرصدة') returning id`)).rows[0].id;
+  clientId = (await db.db.query(`insert into clients (name) values ('عميل الأرصدة') returning id`)).rows[0].id;
   const hash = await auth.hashPassword(PW);
   const mk = async (name: string, perms: string[], admin = false): Promise<SessionUser> => {
-    const role = admin ? (await db.pool.query(`select id, name, permissions from roles where is_admin limit 1`)).rows[0]
-      : (await db.pool.query(`insert into roles (name, permissions) values ($1, $2) returning id, name, permissions`, [`r-${name}`, perms])).rows[0];
-    const u = (await db.pool.query(`insert into users (username, display_name, password_hash, role_id) values ($1,$1,$2,$3) returning id`, [name, hash, role.id])).rows[0];
+    const role = admin ? (await db.db.query(`select id, name, permissions from roles where is_admin limit 1`)).rows[0]
+      : (await db.db.query(`insert into roles (name, permissions) values ($1, $2) returning id, name, permissions`, [`r-${name}`, perms])).rows[0];
+    const u = (await db.db.query(`insert into users (username, display_name, password_hash, role_id) values ($1,$1,$2,$3) returning id`, [name, hash, role.id])).rows[0];
     return { id: u.id, username: name, displayName: name, roleId: role.id, roleName: role.name, isAdmin: admin, permissions: role.permissions ?? [] };
   };
   adminUser = await mk("boss", [], true);
   openingUser = await mk("accountant", ["payments.manage", "payments.opening"]);
   plainUser = await mk("clerk", ["payments.manage"]);
+  });
 });
-after(async () => { await setup.end(); await db?.pool.end(); });
+after(async () => { await setup.end(); await db?.endPool(); });
 
 /* ---------- helpers ---------- */
 async function contract(subtotal: number, opts: { vat?: number; state?: string; plan?: number } = {}): Promise<string> {
   const id = randomUUID(), vat = opts.vat ?? 15;
-  await db.pool.query(`insert into documents (id, root_id, doc_type, status, client_id, title, subtotal, vat_rate, vat_amount, total, serial_number)
+  await db.db.query(`insert into documents (id, root_id, doc_type, status, client_id, title, subtotal, vat_rate, vat_amount, total, serial_number)
                        values ($1,$1,'contract','draft',$2,'عقد',$3,$4,0,$3,$5)`, [id, clientId, subtotal, vat, `C-${++seq}`]);
-  await db.pool.query(`update documents set status = 'confirmed', confirmed_at = now() where id = $1`, [id]);
-  if (opts.state || opts.plan) await db.pool.query(`insert into contract_tracking (root_id, state, installments_total) values ($1, $2, $3)`, [id, opts.state ?? "active", opts.plan ?? null]);
+  await db.db.query(`update documents set status = 'confirmed', confirmed_at = now() where id = $1`, [id]);
+  if (opts.state || opts.plan) await db.db.query(`insert into contract_tracking (root_id, state, installments_total) values ($1, $2, $3)`, [id, opts.state ?? "active", opts.plan ?? null]);
   return id;
 }
 async function quote(subtotal: number, opts: { vat?: number; status?: string } = {}): Promise<string> {
   const id = randomUUID(), vat = opts.vat ?? 15, vatAmt = Math.round(subtotal * vat) / 100;
-  await db.pool.query(`insert into documents (id, root_id, doc_type, status, client_id, title, subtotal, vat_rate, vat_amount, total, serial_number)
+  await db.db.query(`insert into documents (id, root_id, doc_type, status, client_id, title, subtotal, vat_rate, vat_amount, total, serial_number)
                        values ($1,$1,'quote','draft',$2,'عرض',$3,$4,$5,$6,$7)`, [id, clientId, subtotal, vat, vatAmt, subtotal + vatAmt, `Q-${++seq}`]);
-  await db.pool.query(`update documents set status = 'confirmed', confirmed_at = now() where id = $1`, [id]);
-  await db.pool.query(`insert into quote_tracking (root_id, status) values ($1, $2)`, [id, opts.status ?? "approved"]);
+  await db.db.query(`update documents set status = 'confirmed', confirmed_at = now() where id = $1`, [id]);
+  await db.db.query(`insert into quote_tracking (root_id, status) values ($1, $2)`, [id, opts.status ?? "approved"]);
   return id;
 }
 const claim = async (kind: "contract" | "quote", root: string, amount: number) => (await ledger.createInvoice({ claimType: kind, referenceId: root, amount }, adminUser.id)).id;
 const receive = (invoiceId: string, amount: number) => ledger.recordPayment({ invoiceId, amount }, adminUser.id);
-const view = async (kind: "contract" | "quote", root: string) => (await db.pool.query(`select * from ${kind}_balances where root_id = $1`, [root])).rows[0];
+const view = async (kind: "contract" | "quote", root: string) => (await db.db.query(`select * from ${kind}_balances where root_id = $1`, [root])).rows[0];
 const num = (v: unknown) => Number(v);
 
 /* ---------- 2) VAT split, halala rounding ---------- */
@@ -92,7 +95,7 @@ test("VAT split: net + vat = amount for every claim; SQL trigger and TS splitGro
   const amounts = [0.01, 0.02, 0.05, 0.99, 1, 1.15, 10.01, 99.99, 100.005, 1150, 1149.99, 99999.99];
   for (let i = 0; i < 150; i++) amounts.push(Math.max(1, rnd() % 10000000) / 100);
   for (const rate of [15, 5, 0, 12.5]) {
-    const ids = (await db.pool.query(
+    const ids = (await db.db.query(
       `insert into invoices (client_id, contract_root_id, amount, vat_rate) select $1, $2, a, $3 from unnest($4::numeric[]) a returning amount, net_amount, vat_amount`,
       [clientId, root, rate, amounts.map((a) => Math.round(a * 100) / 100)])).rows;
     for (const r of ids) {
@@ -105,9 +108,9 @@ test("VAT split: net + vat = amount for every claim; SQL trigger and TS splitGro
   // updating the amount re-splits; the check constraint holds
   const inv = await claim("contract", root, 115);
   await ledger.updateInvoice(inv, { amount: 230, dueDate: "2026-12-31" });
-  const r = (await db.pool.query(`select net_amount, vat_amount from invoices where id = $1`, [inv])).rows[0];
+  const r = (await db.db.query(`select net_amount, vat_amount from invoices where id = $1`, [inv])).rows[0];
   assert.deepEqual([num(r.net_amount), num(r.vat_amount)], [200, 30]);
-  await db.pool.query(`delete from invoices where contract_root_id = $1`, [root]);
+  await db.db.query(`delete from invoices where contract_root_id = $1`, [root]);
 });
 
 test("billable: SQL view and TS billableOf agree (subtotal × (1 + rate/100), halala rounding)", async () => {
@@ -138,7 +141,7 @@ test("status: unpaid → partial → paid from receipts; over-collection shows a
 
 test("status: opening balance + receipts; vat_rate 0 bills the value; quotes bill their VAT-inclusive total", async () => {
   const root = await contract(2000);                       // billable 2300
-  await db.pool.query(`insert into contract_tracking (root_id, opening_paid, opening_note) values ($1, 300, 'قبل النظام')`, [root]);
+  await db.db.query(`insert into contract_tracking (root_id, opening_paid, opening_note) values ($1, 300, 'قبل النظام')`, [root]);
   const inv = await claim("contract", root, 1000);
   await receive(inv, 1000);
   const b = await view("contract", root);
@@ -172,7 +175,7 @@ test("getTracking / getQuoteTracking: payment status, covered instalments and ba
 
 test("claimOptions: remaining to claim = billable − opening − already claimed (gross), with net and VAT rate", async () => {
   const root = await contract(1000);
-  await db.pool.query(`insert into contract_tracking (root_id, opening_paid) values ($1, 150)`, [root]);
+  await db.db.query(`insert into contract_tracking (root_id, opening_paid) values ($1, 150)`, [root]);
   await claim("contract", root, 500);
   const o = await ledger.claimOptions({ contract: root });
   assert.deepEqual({ total: o.contract!.total, net: o.contract!.net, vatRate: o.contract!.vatRate, opening: o.contract!.opening, claimed: o.contract!.claimed, remaining: o.contract!.remaining },
@@ -187,7 +190,7 @@ test("invariant: dashboard outstanding == /finance contracts outstanding == cont
   const today = new Date().toISOString().slice(0, 10), year = Number(today.slice(0, 4));
   const [d, k, rep, sum] = await Promise.all([
     dashboard.getDashboard(year, today), finance.financeKpis(), reports.buildReport("contracts", {}),
-    db.pool.query(`select coalesce(sum(outstanding), 0) s, coalesce(sum(billable), 0) b from contract_balances where state <> 'cancelled'`),
+    db.db.query(`select coalesce(sum(outstanding), 0) s, coalesce(sum(billable), 0) b from contract_balances where state <> 'cancelled'`),
   ]);
   const expected = num(sum.rows[0].s);
   assert.ok(expected > 0, "test data has something outstanding");
@@ -195,7 +198,7 @@ test("invariant: dashboard outstanding == /finance contracts outstanding == cont
   assert.equal(k.contractsOutstanding, expected);
   assert.equal(rep.kind === "contracts" ? rep.summary.outstanding : NaN, expected);
   assert.equal(k.contracts, num(sum.rows[0].b), "finance contracts are on the same gross billable basis");
-  const quotes = await db.pool.query(`select coalesce(sum(billable), 0) b, coalesce(sum(outstanding), 0) o from quote_balances where quote_status in ('approved', 'executed')`);
+  const quotes = await db.db.query(`select coalesce(sum(billable), 0) b, coalesce(sum(outstanding), 0) o from quote_balances where quote_status in ('approved', 'executed')`);
   assert.equal(k.quotes, num(quotes.rows[0].b));
   assert.equal(k.outstanding, Math.round((expected + num(quotes.rows[0].o)) * 100) / 100);
   assert.ok(k.credit >= 100, "over-collection from the status test is surfaced as credit");
@@ -205,7 +208,7 @@ test("invariant: dashboard outstanding == /finance contracts outstanding == cont
 
 test("settleRemaining: completes open claims, claims the unclaimed part, all in one transaction", async () => {
   const root = await contract(2000);                       // billable 2300
-  await db.pool.query(`insert into contract_tracking (root_id, opening_paid) values ($1, 100)`, [root]);
+  await db.db.query(`insert into contract_tracking (root_id, opening_paid) values ($1, 100)`, [root]);
   const inv = await claim("contract", root, 1000); await receive(inv, 400);
   const r = await bal.settleRemaining("contract", root, adminUser.id);
   assert.deepEqual(r, { amount: 1800, invoices: 2 });      // 600 on the open claim + new claim 1200 (2300 − 100 − 1000)
@@ -252,13 +255,13 @@ test("setOpeningPaid: permission key, reason and password are all required; audi
   assert.deepEqual(await bal.setOpeningPaid(openingUser, input(), ctx), { before: 0, after: 1150 });
   const b = await view("contract", root);
   assert.deepEqual([num(b.opening_paid), b.opening_note, b.payment], [1150, "سُدِّد نقداً قبل النظام", "paid"]);
-  const log = (await db.pool.query(`select username, detail from audit_log where action = 'payments.opening' order by id desc limit 1`)).rows[0];
+  const log = (await db.db.query(`select username, detail from audit_log where action = 'payments.opening' order by id desc limit 1`)).rows[0];
   assert.equal(log.username, "accountant");
   assert.match(log.detail, /^old=0\.00 new=1150\.00 reason=سُدِّد نقداً قبل النظام$/);
-  const failed = (await db.pool.query(`select count(*)::int n from audit_log where action = 'confirm.failed' and target = 'payments.opening'`)).rows[0].n;
+  const failed = (await db.db.query(`select count(*)::int n from audit_log where action = 'confirm.failed' and target = 'payments.opening'`)).rows[0].n;
   assert.equal(failed, 1, "the wrong password was audited");
   // the built-in admin role has the key (seeded by 058) and passes too
-  assert.ok((await db.pool.query(`select 'payments.opening' = any(permissions) ok from roles where is_admin`)).rows[0].ok);
+  assert.ok((await db.db.query(`select 'payments.opening' = any(permissions) ok from roles where is_admin`)).rows[0].ok);
   assert.deepEqual(await bal.setOpeningPaid(adminUser, { ...input({ amount: 500, reason: "تصحيح" }), password: PW }, ctx), { before: 1150, after: 500 });
   // quotes too
   const qid = await quote(100);
@@ -299,7 +302,7 @@ test("contract import: blank payment = 0, «تم السداد» = billable, amou
     "عميل الاستيراد,24-0915,1000,2024-01-01,2024-12-31,لم يتم السداد"].join("\n");
   const r = await importer.commitImport(csv, true, adminUser.id);
   assert.equal(r.imported, 5, JSON.stringify(r.errors));
-  const rows = (await db.pool.query(`select serial_number, opening_paid, payment from contract_balances where serial_number like '24-091%' order by 1`)).rows;
+  const rows = (await db.db.query(`select serial_number, opening_paid, payment from contract_balances where serial_number like '24-091%' order by 1`)).rows;
   assert.deepEqual(rows.map((x) => [x.serial_number, num(x.opening_paid), x.payment]), [
     ["24-0911", 0, "unpaid"], ["24-0912", 1150, "paid"], ["24-0913", 5000, "partial"], ["24-0914", 1150, "partial"], ["24-0915", 0, "unpaid"],
   ]);

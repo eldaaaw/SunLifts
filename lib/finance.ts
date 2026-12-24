@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 
 /**
  * لوحة «المالية»: الإيرادات المؤكدة والمحصّل والمتبقي والعروض النشطة، وأحدث الحركات المالية.
@@ -57,8 +57,8 @@ const PIPELINE = `
 
 export async function financeKpis(): Promise<FinanceKpis> {
   const [c, p, paid] = await Promise.all([
-    pool.query(CONFIRMED), pool.query(PIPELINE),
-    pool.query(`select coalesce(sum(amount), 0)::text as n from payments`),
+    db.query(CONFIRMED), db.query(PIPELINE),
+    db.query(`select coalesce(sum(amount), 0)::text as n from payments`),
   ]);
   const r = c.rows[0], n = Number;
   return {
@@ -80,7 +80,7 @@ export async function financeKpis(): Promise<FinanceKpis> {
 export async function financeActivity(limit = 5): Promise<FinanceActivity[]> {
   const current = (root: string) => `left join lateral (select id, serial_number, total from documents where root_id = ${root}
                                        order by (status = 'confirmed') desc, revision desc limit 1) cur on true`;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select * from (
        select 'contract:' || s.root_id as key, 'contract' as kind, s.at, cur.id as doc_id, cur.serial_number, cl.name as client_name, cur.total::text as amount, null as ref_type
          from (select root_id, min(confirmed_at) as at from documents where doc_type = 'contract' and confirmed_at is not null group by root_id) s

@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import type { Installation, InstallationData, InstallationSummary } from "./installation-types";
 import { can, canAny, LIBRARY_ADD, LIBRARY_VIEW, type SessionUser } from "./permissions";
@@ -26,7 +26,7 @@ export function withoutCosts(x: InstallationSummary | Installation): Installatio
 
 /** بطاقات المكتبة: لكل تركيبة عدد مراحلها وبنودها، وإجماليا التكلفة والبيع (مجموع العمودين المحسوبين بدقة numeric) والربح بينهما */
 export async function listInstallations(): Promise<InstallationSummary[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select i.id, i.name, i.type, i.stops, i.supplier_name, i.updated_at,
             (select count(*)::int from installation_stages s where s.installation_id = i.id) as stages,
             count(it.id)::int as items, coalesce(sum(it.total_cost), 0) as total_cost, coalesce(sum(it.total_price), 0) as total_price,
@@ -42,9 +42,9 @@ export async function listInstallations(): Promise<InstallationSummary[]> {
 
 export async function getInstallation(id: string): Promise<Installation | null> {
   if (!UUID.test(id)) return null;
-  const head = (await pool.query(`select id, name, type, stops, supplier_name, updated_at from installations where id = $1`, [id])).rows[0];
+  const head = (await db.query(`select id, name, type, stops, supplier_name, updated_at from installations where id = $1`, [id])).rows[0];
   if (!head) return null;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select s.id as stage_id, s.name as stage, it.item_code, it.name, it.unit, it.quantity, it.unit_cost, it.total_cost, it.unit_price, it.total_price
        from installation_stages s left join installation_items it on it.stage_id = s.id
       where s.installation_id = $1 order by s.sort_order, it.sort_order`, [id]);
@@ -86,12 +86,12 @@ export async function writeInstallation(c: PoolClient, d: InstallationData, user
 
 /** موردو التركيبات المستعملون (لاقتراحهم في حقل المورد) */
 export async function installationSuppliers(): Promise<string[]> {
-  const { rows } = await pool.query<{ s: string }>(`select distinct supplier_name as s from installations where supplier_name is not null order by 1`);
+  const { rows } = await db.query<{ s: string }>(`select distinct supplier_name as s from installations where supplier_name is not null order by 1`);
   return rows.map((r) => r.s);
 }
 
 export async function deleteInstallation(id: string): Promise<string> {
-  const r = await pool.query(`delete from installations where id = $1 returning name`, [id]);
+  const r = await db.query(`delete from installations where id = $1 returning name`, [id]);
   if (!r.rowCount) throw new HttpError(404, "التركيبة غير موجودة (ربما حُذفت)");
   return r.rows[0].name;
 }

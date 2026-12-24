@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -18,7 +18,7 @@ let documents: typeof import("../lib/documents");
 type DocumentInput = import("../lib/schemas").DocumentInput;
 const setup = new Pool({ connectionString: url });
 setup.on("connect", (c) => { c.on("notice", () => {}); });
-const q = (sql: string, p: unknown[] = []) => db.pool.query(sql, p);
+const q = (sql: string, p: unknown[] = []) => db.db.query(sql, p);
 let userId: string, clientId: string;
 
 // Example values only: a ZATCA-shaped VAT, a 10-digit CR, and the IBAN registry's published example for Saudi Arabia.
@@ -31,6 +31,8 @@ const FULL = {
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   // install.sh applies every migration after schema.sql on a fresh install: do the same, so migration seeds are checked too
   for (const f of readdirSync("db/migrations").filter((x) => x.endsWith(".sql")).sort())
     await setup.query(readFileSync(join("db/migrations", f), "utf8"));
@@ -40,8 +42,9 @@ before(async () => {
   const role = (await q(`select id from roles where is_admin limit 1`)).rows[0].id;
   userId = (await q(`insert into users (username, display_name, password_hash, role_id) values ('boss','boss','x',$1) returning id`, [role])).rows[0].id;
   clientId = (await q(`insert into clients (name) values ('عميل') returning id`)).rows[0].id;
+  });
 });
-after(async () => { await setup.end(); await db?.pool.end(); });
+after(async () => { await setup.end(); await db?.endPool(); });
 
 const draft = (vatRate = 15) => documents.saveDraft({
   docType: "quote", title: "عرض", issueDate: "2026-01-01", vatRate, client: { id: clientId, name: "عميل" }, meta: {},

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { loadDocument } from "@/lib/documents";
 import { ContractBuilder, type ClientLite } from "@/components/contract-builder";
 import { AppShell } from "@/components/app-shell";
@@ -28,7 +28,7 @@ export default async function EditPage({ params }: { params: Promise<{ id: strin
   const me = await pageGuard(docPerm(data.docType, "edit"));
   if (data.status !== "draft") redirect(`/documents/${id}`);   // المؤكدة لا تُعدَّل: استخدم "نسخة قابلة للتعديل"
 
-  const { rows } = await pool.query(`select id, name, vat_number, address, contact_person, phone, email from clients order by name`);
+  const { rows } = await db.query(`select id, name, vat_number, address, contact_person, phone, email from clients order by name`);
   const clients: ClientLite[] = rows.map((r) => ({
     id: r.id, name: r.name, vatNumber: r.vat_number ?? "", address: r.address ?? "",
     contactPerson: r.contact_person ?? "", phone: r.phone ?? "", email: r.email ?? "",

@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -19,7 +19,7 @@ let gc: typeof import("../lib/storage-gc");
 let brand: typeof import("../lib/brand-assets");
 const setup = new Pool({ connectionString: url });
 setup.on("connect", (c) => { c.on("notice", () => {}); });
-const q = (sql: string, p: unknown[] = []) => db.pool.query(sql, p);
+const q = (sql: string, p: unknown[] = []) => db.db.query(sql, p);
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const png = readFileSync("tests/fixtures/sample-logo.png");
 
@@ -74,6 +74,8 @@ before(async () => {
 
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   db = await import("../lib/db");
   st = await import("../lib/storage");
   gc = await import("../lib/storage-gc");
@@ -81,8 +83,9 @@ before(async () => {
   // one inspection with a photo stored through the real upload path (Postgres driver)
   ids.inspection = (await setup.query(`insert into inspections (serial) values ('INS-T-0001') returning id`)).rows[0].id;
   ids.photo = await (await import("../lib/inspections")).addPhoto(ids.inspection, "image/png", png);
+  });
 });
-after(async () => { server?.close(); await setup.end(); await db?.pool.end(); });
+after(async () => { server?.close(); await setup.end(); await db?.endPool(); });
 
 const s3Env = (extra: Record<string, string> = {}) => ({ ...process.env, STORAGE_DRIVER: "s3", S3_ENDPOINT: endpoint, S3_BUCKET: BUCKET, S3_REGION: "auto",
   S3_ACCESS_KEY_ID: AK, S3_SECRET_ACCESS_KEY: SK, S3_PREFIX: "test/", S3_TIMEOUT_MS: "400", S3_RETRIES: "2", ...extra });

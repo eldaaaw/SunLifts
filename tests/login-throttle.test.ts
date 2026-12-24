@@ -1,4 +1,4 @@
-import { after, before, beforeEach, test } from "node:test";
+import { after, before, beforeEach, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Pool } from "pg";
@@ -22,24 +22,27 @@ const MIN = 60_000;
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   db = await import("../lib/db");
   auth = await import("../lib/auth");
   lt = await import("../lib/login-throttle");
   la = await import("../lib/login-attempt");
   dc = await import("../lib/device-cookie");
-  const role = (await db.pool.query(`select id from roles where not is_admin order by name limit 1`)).rows[0].id;
+  const role = (await db.db.query(`select id from roles where not is_admin order by name limit 1`)).rows[0].id;
   const hash = await auth.hashPassword(PW);
   for (const name of ["alice", "bob", "carol", "dave", "erin", "frank"])
-    users[name] = (await db.pool.query(`insert into users (username, display_name, password_hash, role_id) values ($1, $1, $2, $3) returning id`, [name, hash, role])).rows[0];
+    users[name] = (await db.db.query(`insert into users (username, display_name, password_hash, role_id) values ($1, $1, $2, $3) returning id`, [name, hash, role])).rows[0];
+  });
 });
-beforeEach(async () => { await db.pool.query("truncate auth_throttle, audit_log"); });
-after(async () => { await setup.end(); await db?.pool.end(); });
+beforeEach(async () => { await db.db.query("truncate auth_throttle, audit_log"); });
+after(async () => { await setup.end(); await db?.endPool(); });
 
 const at = (t0: number, ms: number) => new Date(t0 + ms);
 const login = (username: string, password: string, now: Date, ip: string | null = "192.168.3.10", deviceCookie?: string) =>
   la.attemptLogin({ username, password, ip, deviceCookie, now });
-const row = async (key: string) => (await db.pool.query(`select failures, blocked_until from auth_throttle where key = $1`, [key])).rows[0];
-const audits = async (action: string) => (await db.pool.query(`select username, detail from audit_log where action = $1 order by id`, [action])).rows;
+const row = async (key: string) => (await db.db.query(`select failures, blocked_until from auth_throttle where key = $1`, [key])).rows[0];
+const audits = async (action: string) => (await db.db.query(`select username, detail from audit_log where action = $1 order by id`, [action])).rows;
 
 /* ---------- pure policy ---------- */
 
@@ -186,7 +189,7 @@ test("shared office IP: one user's mistakes don't lock out coworkers; spraying m
 test("no trusted IP (dev / next start): only the account bucket is used", async () => {
   const t0 = Date.UTC(2026, 1, 9, 9);
   await login("erin", "nope", at(t0, 0), null);
-  const keys = (await db.pool.query(`select key from auth_throttle order by key`)).rows.map((r) => r.key);
+  const keys = (await db.db.query(`select key from auth_throttle order by key`)).rows.map((r) => r.key);
   assert.deepEqual(keys, ["acct:erin"]);
 });
 
@@ -230,11 +233,11 @@ test("confirmPasswordAttempt: per-user bucket regardless of IP, audited, cleared
 test("pruneThrottle removes only rows that can no longer matter", async () => {
   const now = new Date(Date.UTC(2026, 1, 13, 9));
   const ago = (ms: number) => new Date(now.getTime() - ms);
-  await db.pool.query(`insert into auth_throttle (key, failures, window_started_at, last_failure_at, blocked_until) values
+  await db.db.query(`insert into auth_throttle (key, failures, window_started_at, last_failure_at, blocked_until) values
     ('acct:old', 3, $1, $1, null), ('acct:recent', 3, $2, $2, null), ('acct:blocked', 9, $1, $1, $3)`,
     [ago(25 * 60 * MIN), ago(MIN), new Date(now.getTime() + MIN)]);
   await lt.pruneThrottle(now);
-  const keys = (await db.pool.query(`select key from auth_throttle order by key`)).rows.map((r) => r.key);
+  const keys = (await db.db.query(`select key from auth_throttle order by key`)).rows.map((r) => r.key);
   assert.deepEqual(keys, ["acct:blocked", "acct:recent"]);
 });
 
@@ -244,7 +247,7 @@ test("clearLoginThrottle(username) unlocks that user's account, devices and conf
   for (const key of ["acct:carol", `dev:${"a".repeat(32)}:${id}`, `confirm:${id}`, "acct:alice", `confirm:${users.alice.id}`, "ip:192.168.3.1"])
     await lt.recordFailure([{ key, policy: lt.ACCOUNT_POLICY }], now);
   assert.equal(await lt.clearLoginThrottle("  Carol "), 3);
-  const keys = (await db.pool.query(`select key from auth_throttle order by key`)).rows.map((r) => r.key);
+  const keys = (await db.db.query(`select key from auth_throttle order by key`)).rows.map((r) => r.key);
   assert.deepEqual(keys, ["acct:alice", `confirm:${users.alice.id}`, "ip:192.168.3.1"]);
   assert.equal(await lt.clearLoginThrottle("nobody"), 0);
 });

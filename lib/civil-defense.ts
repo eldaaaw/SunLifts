@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { storage } from "./storage";
 import { afterCommitSweep, claimStored, discardStored, storeNew } from "./storage-gc";
 import { HttpError } from "./errors";
@@ -30,16 +30,16 @@ const SELECT = `select s.id, to_char(s.shift_date, 'YYYY-MM-DD') iso, s.agent, s
   from civil_defense_supports s left join civil_defense_proofs p on p.support_id = s.id`;
 
 export async function listSupports(): Promise<Support[]> {
-  return (await pool.query(`${SELECT} order by s.shift_date, s.created_at`)).rows.map(toSupport);
+  return (await db.query(`${SELECT} order by s.shift_date, s.created_at`)).rows.map(toSupport);
 }
 
 /** المساندات المجدولة من اليوم فصاعداً (للوحة الملخص والتقويم) */
 export async function upcomingSupports(today: string): Promise<Support[]> {
-  return (await pool.query(`${SELECT} where s.status = 'scheduled' and s.shift_date >= $1::date order by s.shift_date, s.created_at`, [today])).rows.map(toSupport);
+  return (await db.query(`${SELECT} where s.status = 'scheduled' and s.shift_date >= $1::date order by s.shift_date, s.created_at`, [today])).rows.map(toSupport);
 }
 
 async function getSupport(id: string): Promise<Support> {
-  const r = isUuid(id) ? (await pool.query(`${SELECT} where s.id = $1`, [id])).rows[0] : null;
+  const r = isUuid(id) ? (await db.query(`${SELECT} where s.id = $1`, [id])).rows[0] : null;
   if (!r) throw new HttpError(404, "المساندة غير موجودة (ربما حُذفت)");
   return toSupport(r);
 }
@@ -62,7 +62,7 @@ export function checkSupportInput(v: Partial<SupportInput>): SupportInput {
 }
 
 export async function createSupport(input: SupportInput, by: string): Promise<Support> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `insert into civil_defense_supports (shift_date, agent, amount, paid, status, center, created_by) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
     [input.iso, input.agent, input.amount, input.paid, input.status, input.center, by]);
   return getSupport(rows[0].id);
@@ -70,7 +70,7 @@ export async function createSupport(input: SupportInput, by: string): Promise<Su
 
 export async function updateSupport(id: string, input: SupportInput): Promise<Support> {
   if (!isUuid(id)) throw new HttpError(404, "المساندة غير موجودة (ربما حُذفت)");
-  const { rowCount } = await pool.query(
+  const { rowCount } = await db.query(
     `update civil_defense_supports set shift_date=$2, agent=$3, amount=$4, paid=$5, status=$6, center=$7, updated_at=now() where id=$1`,
     [id, input.iso, input.agent, input.amount, input.paid, input.status, input.center]);
   if (!rowCount) throw new HttpError(404, "المساندة غير موجودة (ربما حُذفت)");
@@ -79,7 +79,7 @@ export async function updateSupport(id: string, input: SupportInput): Promise<Su
 
 /** الحذف النهائي (الإثبات يُحذف معه). يعيد وصفاً للسجل؛ التحقق من المدير والرقم السري في مسار الـ API */
 export async function deleteSupport(id: string): Promise<string> {
-  const r = isUuid(id) ? (await pool.query(`delete from civil_defense_supports where id = $1 returning to_char(shift_date, 'YYYY-MM-DD') iso, agent`, [id])).rows[0] : null;
+  const r = isUuid(id) ? (await db.query(`delete from civil_defense_supports where id = $1 returning to_char(shift_date, 'YYYY-MM-DD') iso, agent`, [id])).rows[0] : null;
   if (!r) throw new HttpError(404, "المساندة غير موجودة (ربما حُذفت)");
   await afterCommitSweep();   // مستند الإثبات حُذف بالتسلسل ودخل ملفه طابور التنظيف
   return `${r.iso} ${r.agent}`;
@@ -88,7 +88,7 @@ export async function deleteSupport(id: string): Promise<string> {
 export async function setSupportProof(id: string, f: { name: string; mime: string; data: Buffer } | null): Promise<Support> {
   await getSupport(id);
   if (!f) {
-    await pool.query(`delete from civil_defense_proofs where support_id = $1`, [id]);
+    await db.query(`delete from civil_defense_proofs where support_id = $1`, [id]);
     await afterCommitSweep();
     return getSupport(id);
   }
@@ -113,7 +113,7 @@ export async function setSupportProof(id: string, f: { name: string; mime: strin
 
 export async function getSupportProof(id: string): Promise<{ name: string; mime: string; data: Buffer } | null> {
   if (!isUuid(id)) return null;
-  const r = (await pool.query(`select name, mime, storage_key from civil_defense_proofs where support_id = $1`, [id])).rows[0];
+  const r = (await db.query(`select name, mime, storage_key from civil_defense_proofs where support_id = $1`, [id])).rows[0];
   if (!r) return null;
   const f = await storage.get(r.storage_key);
   return f ? { name: r.name, mime: r.mime, data: f.data } : null;

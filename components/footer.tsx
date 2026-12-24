@@ -1,5 +1,5 @@
 import pkg from "@/package.json";
-import { pool } from "@/lib/db";
+import { db } from "@/lib/db";
 import { todayRiyadh } from "@/lib/dates";
 import { companyBrand } from "@/lib/company";
 
@@ -7,7 +7,7 @@ import { companyBrand } from "@/lib/company";
 async function databaseOk(): Promise<boolean> {
   try {
     await Promise.race([
-      pool.query("select 1"),
+      db.query("select 1"),
       new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 1500)),
     ]);
     return true;

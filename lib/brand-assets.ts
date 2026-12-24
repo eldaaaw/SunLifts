@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import { imageInfo, type ImageInfo } from "./image-check";
 import { storage } from "./storage";
@@ -61,8 +61,8 @@ export async function removeBrandAsset(slot: BrandSlot): Promise<void> {
 
 /** حالة الخانات السبع لواجهة الإدارة */
 export async function brandStatus(): Promise<SlotStatus[]> {
-  const r = (await pool.query(`select ${BRAND_SLOTS.map((s) => SLOT[s].column).join(", ")} from company_settings where id = 1`)).rows[0] ?? {};
-  const sizes = new Map((await pool.query(`select slot, size from brand_assets`)).rows.map((x) => [x.slot as string, Number(x.size)]));
+  const r = (await db.query(`select ${BRAND_SLOTS.map((s) => SLOT[s].column).join(", ")} from company_settings where id = 1`)).rows[0] ?? {};
+  const sizes = new Map((await db.query(`select slot, size from brand_assets`)).rows.map((x) => [x.slot as string, Number(x.size)]));
   return BRAND_SLOTS.map((slot) => {
     const url: string | null = r[SLOT[slot].column] ?? null;
     const source = slotSource(url);
@@ -72,12 +72,12 @@ export async function brandStatus(): Promise<SlotStatus[]> {
 
 /** رابط الخانة الحالي (لمعرفة هل الاستبدال استبدالٌ فعلاً) */
 export async function brandSlotUrl(slot: BrandSlot): Promise<string | null> {
-  return (await pool.query(`select ${SLOT[slot].column} as url from company_settings where id = 1`)).rows[0]?.url ?? null;
+  return (await db.query(`select ${SLOT[slot].column} as url from company_settings where id = 1`)).rows[0]?.url ?? null;
 }
 
 /** ملف الخانة الحالي (بصمته من صفه، للـ ETag و?v=) */
 export async function readBrandAsset(slot: BrandSlot) {
-  const r = (await pool.query(`select storage_key, sha256, mime from brand_assets where slot = $1`, [slot])).rows[0];
+  const r = (await db.query(`select storage_key, sha256, mime from brand_assets where slot = $1`, [slot])).rows[0];
   if (!r) return null;
   const f = await storage.get(r.storage_key);
   return f ? { ...f, sha256: r.sha256 as string, mime: r.mime as string } : null;

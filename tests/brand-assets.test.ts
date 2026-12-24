@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, inDefaultTenant, useDefaultTenant } from "./helpers/tenant";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,20 +21,23 @@ let brand: typeof import("../lib/brand-assets");
 let company: typeof import("../lib/company");
 const setup = new Pool({ connectionString: url });
 setup.on("connect", (c) => { c.on("notice", () => {}); });
-const q = (sql: string, p: unknown[] = []) => db.pool.query(sql, p);
+const q = (sql: string, p: unknown[] = []) => db.db.query(sql, p);
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 let freshRow: Record<string, unknown>;
 
 before(async () => {
   await setup.query("drop schema public cascade; create schema public");
   await setup.query(readFileSync("db/schema.sql", "utf8"));
+  await useDefaultTenant();
+  await inDefaultTenant(async () => {
   freshRow = (await setup.query(`select logo_url, logo_header_url, letterhead_url, signature_url, stamp_url, tech_signature_url, icon_url from company_settings`)).rows[0];
   db = await import("../lib/db");
   storage = await import("../lib/storage");   // dynamic: lib/db reads DATABASE_URL when first imported
   brand = await import("../lib/brand-assets");
   company = await import("../lib/company");
+  });
 });
-after(async () => { await setup.end(); await db?.pool.end(); });
+after(async () => { await setup.end(); await db?.endPool(); });
 
 /* ---------- synthetic image headers (only the header is parsed; nothing is decoded) ---------- */
 const be32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
@@ -192,11 +195,12 @@ test("PDF renderer guard: only the app's own origin is requested, and only it re
   const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox"] });
   try {
     const page = await browser.newPage();
-    await guardPrintPage(page, `http://127.0.0.1:${appPort}`, "secret-key");
+    await guardPrintPage(page, `http://127.0.0.1:${appPort}`, "secret-key", "11111111-2222-4333-8444-555555555555");
     await page.goto(`http://127.0.0.1:${appPort}/page`, { waitUntil: "networkidle0" });
     assert.deepEqual(seen.b, [], "nothing reached the other origin");
     const own = seen.a.find((x) => x.path === "/own.png");
     assert.equal(own?.headers["x-internal-key"], "secret-key");
+    assert.equal(own?.headers["x-tenant-id"], "11111111-2222-4333-8444-555555555555", "the tenant travels with the key, same origin only");
     assert.equal(seen.a.find((x) => x.path === "/page")?.headers["x-internal-key"], "secret-key");
   } finally {
     await browser.close(); other.close(); app.close();

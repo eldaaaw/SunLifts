@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { pool, withTx } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { completionFor, type Execution, type ExecutionStatus, type ExecutionTask, type ExecutionVisit, type InstallVisit } from "./execution-types";
 
@@ -16,7 +16,7 @@ const ACTIVE = `('approved','executed')`;
 type Head = { root: string; docId: string; serial: string | null; title: string; clientName: string; projectLocation: string; quoteStatus: string };
 
 /** العرض بمعرّف أي مراجعة منه أو بمعرّف أصله: مراجعته المعتمدة الحالية وحالته */
-async function quoteHead(id: string, q: PoolClient | typeof pool = pool): Promise<Head | null> {
+async function quoteHead(id: string, q: Queryable = db): Promise<Head | null> {
   if (!UUID.test(id)) return null;
   const { rows } = await q.query(
     `select d.root_id, d.id, d.serial_number, d.title, d.project_location, cl.name as client_name, coalesce(t.status, 'prepared') as qs
@@ -59,13 +59,13 @@ export async function getExecution(id: string, userId: string | null): Promise<E
   if (!h) return null;
   if (!["approved", "executed"].includes(h.quoteStatus)) {
     // عرض سبق تنفيذه ثم أُعيدت حالته: يُعرض ما سُجِّل دون مزامنة؛ وإلا فلا تنفيذ بعد
-    const started = (await pool.query(`select 1 from executions where quote_root_id = $1`, [h.root])).rowCount;
+    const started = (await db.query(`select 1 from executions where quote_root_id = $1`, [h.root])).rowCount;
     if (!started) return { notApproved: h };
   } else await withTx((c) => sync(c, h, userId));
   const [ex, tasks, visits] = await Promise.all([
-    pool.query(`select started_at from executions where quote_root_id = $1`, [h.root]),
-    pool.query(`select t.*, u.display_name from execution_tasks t left join users u on u.id = t.updated_by where t.quote_root_id = $1 order by t.orphaned, t.position`, [h.root]),
-    pool.query(`select id, visit_date::text as date, note, status from execution_visits where quote_root_id = $1 order by visit_date, created_at`, [h.root]),
+    db.query(`select started_at from executions where quote_root_id = $1`, [h.root]),
+    db.query(`select t.*, u.display_name from execution_tasks t left join users u on u.id = t.updated_by where t.quote_root_id = $1 order by t.orphaned, t.position`, [h.root]),
+    db.query(`select id, visit_date::text as date, note, status from execution_visits where quote_root_id = $1 order by visit_date, created_at`, [h.root]),
   ]);
   return {
     rootId: h.root, docId: h.docId, serial: h.serial, title: h.title, clientName: h.clientName, projectLocation: h.projectLocation,
@@ -98,29 +98,29 @@ export async function updateTask(root: string, taskId: string, patch: { status?:
 }
 
 async function requireExecution(root: string) {
-  if (!UUID.test(root) || !(await pool.query(`select 1 from executions where quote_root_id = $1`, [root])).rowCount) throw new HttpError(404, "التنفيذ غير موجود");
+  if (!UUID.test(root) || !(await db.query(`select 1 from executions where quote_root_id = $1`, [root])).rowCount) throw new HttpError(404, "التنفيذ غير موجود");
 }
 export async function addVisit(root: string, v: { date: string; note: string }, userId: string): Promise<ExecutionVisit> {
   await requireExecution(root);
-  const r = (await pool.query(`insert into execution_visits (quote_root_id, visit_date, note, created_by) values ($1, $2, $3, $4) returning id, visit_date::text as date, note, status`,
+  const r = (await db.query(`insert into execution_visits (quote_root_id, visit_date, note, created_by) values ($1, $2, $3, $4) returning id, visit_date::text as date, note, status`,
     [root, v.date, v.note, userId])).rows[0];
   return { id: r.id, date: r.date, note: r.note, status: r.status };
 }
 export async function setVisitStatus(root: string, visitId: string, status: "scheduled" | "done"): Promise<void> {
   if (!UUID.test(visitId)) throw new HttpError(404, "الزيارة غير موجودة");
-  const r = await pool.query(`update execution_visits set status = $3 where id = $1 and quote_root_id = $2`, [visitId, root, status]);
+  const r = await db.query(`update execution_visits set status = $3 where id = $1 and quote_root_id = $2`, [visitId, root, status]);
   if (!r.rowCount) throw new HttpError(404, "الزيارة غير موجودة");
 }
 export async function deleteVisit(root: string, visitId: string): Promise<{ date: string }> {
   if (!UUID.test(visitId)) throw new HttpError(404, "الزيارة غير موجودة");
-  const r = await pool.query(`delete from execution_visits where id = $1 and quote_root_id = $2 returning visit_date::text as date`, [visitId, root]);
+  const r = await db.query(`delete from execution_visits where id = $1 and quote_root_id = $2 returning visit_date::text as date`, [visitId, root]);
   if (!r.rowCount) throw new HttpError(404, "الزيارة غير موجودة");
   return { date: r.rows[0].date };
 }
 
 /** زيارات التركيب في نطاق التقويم [start, end) */
 export async function installVisits(start: string, end: string): Promise<InstallVisit[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select v.id, v.quote_root_id, v.visit_date::text as date, v.note, v.status, d.serial_number, d.title, nullif(btrim(d.internal_name), '') as internal_name, cl.name as client_name
        from execution_visits v
        join lateral (select serial_number, title, client_id, internal_name from documents where root_id = v.quote_root_id order by (status = 'confirmed') desc, revision desc limit 1) d on true
@@ -133,7 +133,7 @@ export type ExecutionSummary = { rootId: string; serial: string | null; title: s
   tasks: number; completion: number; failed: number; nextVisit: string | null };
 /** قائمة التنفيذ: العروض المعمَّدة أو المنفَّذة (وما بدأ تنفيذه)، بنسبة إنجازها وأقرب زيارة تركيب */
 export async function listExecutions(): Promise<ExecutionSummary[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select d.root_id, d.serial_number, d.title, cl.name as client_name, coalesce(q.status, 'prepared') as qs, e.quote_root_id is not null as started,
             (select count(*)::int from execution_tasks t where t.quote_root_id = d.root_id and not t.orphaned) as tasks,
             coalesce((select round(avg(t.completion))::int from execution_tasks t where t.quote_root_id = d.root_id and not t.orphaned), 0) as completion,

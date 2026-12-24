@@ -1,4 +1,4 @@
-import { pool, withTx } from "./db";
+import { db, withTx } from "./db";
 import { linkCollector } from "./accounts";
 import { HttpError } from "./errors";
 import { todayRiyadh } from "./dates";
@@ -48,16 +48,16 @@ export async function financeSummary(): Promise<FinanceSummary> {
   const today = todayRiyadh();
   const contract = `left join lateral (select id, serial_number from documents where root_id = i.contract_root_id order by (status = 'confirmed') desc, revision desc limit 1) d on true`;
   const [totals, inv, pay] = await Promise.all([
-    pool.query(`select coalesce((select sum(amount) from invoices), 0) as invoices, coalesce((select sum(amount) from payments), 0) as payments,
+    db.query(`select coalesce((select sum(amount) from invoices), 0) as invoices, coalesce((select sum(amount) from payments), 0) as payments,
                        coalesce((select sum(amount) from external_transactions), 0) as external_costs,
                        coalesce((select sum(greatest(0, i.amount - coalesce((select sum(p.amount) from payments p where p.invoice_id = i.id), 0))) from invoices i), 0) as outstanding`),
-    pool.query(
+    db.query(
       `select i.id, i.number, i.amount, i.net_amount, i.vat_amount, i.vat_rate, i.description, i.issued_at, i.due_date::text as due_date, cl.name as client_name, d.id as doc_id, d.serial_number,
               coalesce((select sum(p.amount) from payments p where p.invoice_id = i.id), 0) as paid,
               (select q.serial_number from documents q where q.root_id = i.quote_root_id order by (q.status = 'confirmed') desc, q.revision desc limit 1) as quote_serial
          from invoices i join clients cl on cl.id = i.client_id ${contract}
         order by i.issued_at desc limit 10`),
-    pool.query(
+    db.query(
       `select p.id, p.invoice_id, i.number as invoice_number, p.amount, p.payment_method, p.reference_number, p.paid_at, coalesce(u.display_name, '') as received_by,
               cl.name as client_name, d.id as doc_id, d.serial_number
          from payments p join clients cl on cl.id = p.client_id left join invoices i on i.id = p.invoice_id left join users u on u.id = p.received_by ${contract}
@@ -95,7 +95,7 @@ export const FINANCE_LOG_LIMIT = 1000;
  * بنوع لكل حركة، مرتبة من الأحدث في قاعدة البيانات نفسها. أحدث FINANCE_LOG_LIMIT حركة.
  */
 export async function financeLog(): Promise<FinanceEntry[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `with entries as (
        select i.id, 'invoice' as type, i.issued_at as at, cl.name as party, coalesce(nullif(i.description, ''), 'مطالبة') as description,
               i.amount, '#' || i.number as reference, i.contract_root_id as root
@@ -139,15 +139,15 @@ const vatOf = (r: any) => ({ net: Number(r.net_amount), vat: Number(r.vat_amount
 export async function quoteClaims(quoteRoot: string): Promise<Invoice[]> {
   if (!isUuid(quoteRoot)) return [];
   const today = todayRiyadh();
-  return (await pool.query(`${INVOICE_SELECT} where i.quote_root_id = $1 order by i.issued_at desc`, [quoteRoot])).rows.map((r) => invoiceOf(r, today));
+  return (await db.query(`${INVOICE_SELECT} where i.quote_root_id = $1 order by i.issued_at desc`, [quoteRoot])).rows.map((r) => invoiceOf(r, today));
 }
 
 export async function contractLedger(rootId: string): Promise<Ledger> {
   const today = todayRiyadh();
   const [inv, pay] = await Promise.all([
-    pool.query(
+    db.query(
       `${INVOICE_SELECT} where i.contract_root_id = $1 order by i.issued_at desc`, [rootId]),
-    pool.query(
+    db.query(
       `select p.id, p.invoice_id, i.number as invoice_number, p.amount, p.payment_method, p.reference_number, p.paid_at, coalesce(u.display_name, '') as received_by
          from payments p left join invoices i on i.id = p.invoice_id left join users u on u.id = p.received_by
         where i.contract_root_id = $1 order by p.paid_at desc`, [rootId]),
@@ -170,14 +170,14 @@ export type ClaimType = "contract" | "quote";
 export async function createInvoice(i: { claimType: ClaimType; referenceId: string; amount: unknown; description?: unknown; dueDate?: unknown }, by: string): Promise<{ id: string; number: number }> {
   const label = i.claimType === "quote" ? "عرض السعر" : "العقد";
   if (!isUuid(i.referenceId)) throw new HttpError(404, `${label} غير موجود`);
-  const doc = (await pool.query(
+  const doc = (await db.query(
     `select d.client_id, d.status, qt.contract_root_id as linked from documents d left join quote_tracking qt on qt.root_id = d.root_id
       where d.root_id = $1 and d.doc_type = $2 order by (d.status = 'confirmed') desc, d.revision desc limit 1`, [i.referenceId, i.claimType])).rows[0];
   if (!doc) throw new HttpError(404, `${label} غير موجود`);
   if (i.claimType === "quote" && doc.status !== "confirmed") throw new HttpError(409, "اعتمد عرض السعر أولاً قبل المطالبة به");
   const amount = money(i.amount, "مبلغ المطالبة", 0.01);
   const [contractRoot, quoteRoot] = i.claimType === "quote" ? [doc.linked ?? null, i.referenceId] : [i.referenceId, null];
-  return (await pool.query(
+  return (await db.query(
     `insert into invoices (client_id, contract_root_id, quote_root_id, amount, description, due_date, created_by) values ($1,$2,$3,$4,$5,$6,$7) returning id, number`,
     [doc.client_id, contractRoot, quoteRoot, amount, text(i.description, 1000, "وصف المطالبة"), dateOrNull(i.dueDate, "تاريخ الاستحقاق"), by])).rows[0];
 }
@@ -199,9 +199,9 @@ export async function claimOptions(from: { contract?: string; quote?: string }):
   let quoteRoots: string[] = [];
   if (from.quote && isUuid(from.quote)) {
     quoteRoots = [from.quote];
-    contractRoot = (await pool.query(`select contract_root_id from quote_tracking where root_id = $1`, [from.quote])).rows[0]?.contract_root_id ?? null;
+    contractRoot = (await db.query(`select contract_root_id from quote_tracking where root_id = $1`, [from.quote])).rows[0]?.contract_root_id ?? null;
   } else if (contractRoot) {
-    quoteRoots = (await pool.query(`select root_id from quote_tracking where contract_root_id = $1`, [contractRoot])).rows.map((r) => r.root_id);
+    quoteRoots = (await db.query(`select root_id from quote_tracking where contract_root_id = $1`, [contractRoot])).rows.map((r) => r.root_id);
   }
   // المستحق: العقد قيمته بلا ضريبة × (1 + نسبته) كما في contract_balances، والعرض إجماليه شامل الضريبة (تُحسب للمسودة أيضاً)
   const current = (tracking: string) => `select distinct on (d.root_id) d.root_id, d.serial_number, d.title, d.subtotal, d.vat_rate, d.status,
@@ -210,10 +210,10 @@ export async function claimOptions(from: { contract?: string; quote?: string }):
                from documents d where d.root_id = any($1::uuid[]) and d.doc_type = $2
               order by d.root_id, (d.status = 'confirmed') desc, d.revision desc`;
   const [c, q] = await Promise.all([
-    contractRoot ? pool.query(current("contract_tracking"), [[contractRoot], "contract"]) : null,
-    quoteRoots.length ? pool.query(current("quote_tracking"), [quoteRoots, "quote"]) : null,
+    contractRoot ? db.query(current("contract_tracking"), [[contractRoot], "contract"]) : null,
+    quoteRoots.length ? db.query(current("quote_tracking"), [quoteRoots, "quote"]) : null,
   ]);
-  const claimedOf = async (sql: string, id: string) => r2(Number((await pool.query(`select coalesce(sum(amount), 0) n from invoices where ${sql}`, [id])).rows[0].n));
+  const claimedOf = async (sql: string, id: string) => r2(Number((await db.query(`select coalesce(sum(amount), 0) n from invoices where ${sql}`, [id])).rows[0].n));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- صف SQL
   const ref = (r: any, claimed: number): ClaimRef => ({
     rootId: r.root_id, serial: r.serial_number, title: r.title, total: Number(r.billable), net: Number(r.subtotal), vatRate: Number(r.vat_rate),
@@ -251,15 +251,15 @@ export async function recordPayment(i: { invoiceId: string; amount: unknown; met
 /** حذف فاتورة سُجّلت خطأً: لا تُحذف وعليها تحصيلات (احذفها أولاً) */
 export async function deleteInvoice(id: string): Promise<{ number: number; contractRootId: string | null }> {
   if (!isUuid(id)) throw new HttpError(404, "الفاتورة غير موجودة");
-  if (Number((await pool.query(`select count(*) n from payments where invoice_id = $1`, [id])).rows[0].n) > 0)
+  if (Number((await db.query(`select count(*) n from payments where invoice_id = $1`, [id])).rows[0].n) > 0)
     throw new HttpError(409, "على الفاتورة تحصيلات مسجلة. احذف التحصيلات أولاً.");
-  const r = (await pool.query(`delete from invoices where id = $1 returning number, contract_root_id`, [id])).rows[0];
+  const r = (await db.query(`delete from invoices where id = $1 returning number, contract_root_id`, [id])).rows[0];
   if (!r) throw new HttpError(404, "الفاتورة غير موجودة (ربما حُذفت)");
   return { number: r.number, contractRootId: r.contract_root_id };
 }
 export async function deletePayment(id: string): Promise<{ amount: number; invoiceId: string | null }> {
   if (!isUuid(id)) throw new HttpError(404, "التحصيل غير موجود");
-  const r = (await pool.query(`delete from payments where id = $1 returning amount, invoice_id`, [id])).rows[0];
+  const r = (await db.query(`delete from payments where id = $1 returning amount, invoice_id`, [id])).rows[0];
   if (!r) throw new HttpError(404, "التحصيل غير موجود (ربما حُذف)");
   return { amount: Number(r.amount), invoiceId: r.invoice_id };
 }

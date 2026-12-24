@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "crypto";
 import { promisify } from "util";
-import { pool } from "./db";
+import { db, requireTenantId, unbound } from "./db";
 import { HttpError } from "./errors";
 import { COOKIE_NAME, SESSION_COOKIE_MAX_AGE, signSid, verifySigned } from "./session-cookie";
 import { can, type Perm, type SessionUser } from "./permissions";
@@ -34,32 +34,33 @@ export function checkPasswordStrength(pw: string) {
 /* ---------------- الجلسات ---------------- */
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
+/** جلسة للمستخدم في المستأجر المربوط حالياً (الدخول يربطه)؛ الجلسة تحدد مستأجر كل طلب لاحق (lib/request-tenant.ts) */
 export async function createSession(userId: string): Promise<{ cookieValue: string; maxAge: number }> {
   const sid = randomBytes(32).toString("hex");
-  await pool.query(
-    `insert into sessions (token_hash, user_id, expires_at) values ($1, $2, now() + ($3 || ' days')::interval)`,
-    [sha(sid), userId, String(SESSION_DAYS)]);
-  await pool.query(`delete from sessions where expires_at < now()`);
+  await unbound.query(
+    `insert into sessions (token_hash, user_id, tenant_id, expires_at) values ($1, $2, $3, now() + ($4 || ' days')::interval)`,
+    [sha(sid), userId, await requireTenantId(), String(SESSION_DAYS)]);
+  await unbound.query(`delete from sessions where expires_at < now()`);
   return { cookieValue: await signSid(sid), maxAge: SESSION_COOKIE_MAX_AGE };
 }
 export async function destroySession(cookieValue: string | undefined) {
   const sid = await verifySigned(cookieValue);
-  if (sid) await pool.query(`delete from sessions where token_hash = $1`, [sha(sid)]);
+  if (sid) await unbound.query(`delete from sessions where token_hash = $1`, [sha(sid)]);
 }
-export async function destroyUserSessions(userId: string) { await pool.query(`delete from sessions where user_id = $1`, [userId]); }
+export async function destroyUserSessions(userId: string) { await unbound.query(`delete from sessions where user_id = $1 and tenant_id = $2`, [userId, await requireTenantId()]); }
 
 /** المستخدم الحالي من الكوكي (مرة واحدة لكل طلب). null = غير مسجَّل أو انتهت الجلسة أو الحساب موقوف */
 export const currentUser = cache(async (): Promise<SessionUser | null> => {
   const sid = await verifySigned((await cookies()).get(COOKIE_NAME)?.value);
   if (!sid) return null;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select u.id, u.username, u.display_name, u.role_id, r.name as role_name, r.is_admin, r.permissions, s.last_seen_at
        from sessions s join users u on u.id = s.user_id join roles r on r.id = u.role_id
       where s.token_hash = $1 and s.expires_at > now() and u.active`, [sha(sid)]);
   const r = rows[0];
   if (!r) return null;
   if (Date.now() - new Date(r.last_seen_at).getTime() > 300_000)        // تمديد الجلسة عند النشاط، مرة كل 5 دقائق كحد أقصى (ومنه «متصل الآن» في فريق العمل)
-    await pool.query(`update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where token_hash = $1`, [sha(sid), String(SESSION_DAYS)]);
+    await db.query(`update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where token_hash = $1`, [sha(sid), String(SESSION_DAYS)]);
   return { id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, permissions: r.permissions ?? [] };
 });
 
@@ -86,7 +87,7 @@ export async function pageGuard(...perms: Perm[]): Promise<SessionUser> {
 /* ---------------- سجل العمليات ---------------- */
 export async function audit(u: { id?: string; username?: string } | null, action: string, target?: string, detail?: string) {
   try {
-    await pool.query(`insert into audit_log (user_id, username, action, target, detail) values ($1,$2,$3,$4,$5)`,
+    await db.query(`insert into audit_log (user_id, username, action, target, detail) values ($1,$2,$3,$4,$5)`,
       [u?.id ?? null, u?.username ?? null, action, target ?? null, detail?.slice(0, 500) ?? null]);
   } catch (e) { console.error("audit failed", e); }
 }
@@ -103,7 +104,7 @@ export async function confirmPasswordAttempt(me: SessionUser, password: string, 
   const bucket = { key: throttleKey.confirm(me.id), policy: ACCOUNT_POLICY };
   const blocked = await checkThrottle([bucket.key], now);
   if (blocked) throw new HttpError(429, throttledMessage(blocked.retryAfterSec));
-  const row = (await pool.query(`select password_hash from users where id = $1`, [me.id])).rows[0];
+  const row = (await db.query(`select password_hash from users where id = $1`, [me.id])).rows[0];
   if (!row || !(await verifyPassword(password, row.password_hash))) {
     const [r] = await recordFailure([bucket], now);
     await audit(me, "confirm.failed", action, ip);
@@ -128,13 +129,13 @@ export async function confirmAdminPassword(me: SessionUser, password: string, ac
 
 /** أول تشغيل: لا مستخدمين => يُنشأ المدير من BASIC_AUTH_USER / BASIC_AUTH_PASSWORD الموجودتين في .env (ثم يُدار من صفحة الإدارة) */
 export async function ensureBootstrapAdmin() {
-  const n = Number((await pool.query(`select count(*) n from users`)).rows[0].n);
+  const n = Number((await db.query(`select count(*) n from users`)).rows[0].n);
   if (n > 0) return;
   const user = process.env.BASIC_AUTH_USER, pass = process.env.BASIC_AUTH_PASSWORD;
   if (!user || !pass) return;
-  const role = (await pool.query(`select id from roles where is_admin limit 1`)).rows[0];
+  const role = (await db.query(`select id from roles where is_admin limit 1`)).rows[0];
   if (!role) return;
-  await pool.query(
+  await db.query(
     `insert into users (username, display_name, password_hash, role_id) values ($1, $2, $3, $4) on conflict do nothing`,
     [user.trim(), "المدير", await hashPassword(pass), role.id]);
 }
@@ -144,7 +145,7 @@ export type DocMode = "view" | "create" | "edit" | "approve" | "export";
 /** صلاحية وثيقة حسب نوعها: عقد => contracts.<mode>، وعرض سعر => quotes.<mode> */
 export async function requireDoc(id: string, mode: DocMode): Promise<SessionUser> {
   const me = await requireUser();
-  const r = /^[0-9a-f-]{36}$/i.test(id) ? (await pool.query(`select doc_type from documents where id = $1`, [id])).rows[0] : null;
+  const r = /^[0-9a-f-]{36}$/i.test(id) ? (await db.query(`select doc_type from documents where id = $1`, [id])).rows[0] : null;
   if (!r) throw new HttpError(404, "الوثيقة غير موجودة");
   return requirePerm(`${r.doc_type}s.${mode}` as Perm);
 }

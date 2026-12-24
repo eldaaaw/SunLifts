@@ -1,4 +1,4 @@
-import { pool } from "./db";
+import { db } from "./db";
 import { toDateStr } from "./dates";
 import type { ContractState, PaymentStatus, QuotePayment, QuoteStatus } from "./tracking-labels";
 
@@ -95,7 +95,7 @@ type ArchiveDbRow = {
 async function queryPage(f: ArchiveFilters, page: number, size = PAGE_SIZE) {
   const q = f.q?.trim() ? `%${escapeLike(f.q.trim())}%` : null;
 
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `with agg as (
        select root_id, count(*)::int as revisions, max(revision) as max_rev,
               max(revision) filter (where status = 'confirmed') as official_rev
@@ -208,7 +208,7 @@ const REV_COLS = `id, root_id, revision, status, serial_number, issue_date, tota
 
 /** كل مراجعات الوثيقة التي يتبعها هذا المعرّف، الأحدث أولاً */
 export async function getRevisions(docId: string): Promise<RevisionRow[]> {
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select ${REV_COLS} from documents
       where root_id = (select root_id from documents where id = $1)
       order by revision desc`,
@@ -221,7 +221,7 @@ export async function getRevisions(docId: string): Promise<RevisionRow[]> {
 export async function getRevisionsForRoots(rootIds: string[]): Promise<Record<string, RevisionRow[]>> {
   const out: Record<string, RevisionRow[]> = {};
   if (rootIds.length === 0) return out;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `select ${REV_COLS} from documents where root_id = any($1::uuid[]) order by root_id, revision desc`,
     [rootIds]
   );
