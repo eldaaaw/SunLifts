@@ -10,7 +10,7 @@ export async function POST(req: Request) {
   try {
     const me = await requirePerm("users.manage");
     const b = body.parse(await req.json());
-    const id = await createRole(b.name, b.permissions);
+    const id = await createRole(b.name, b.permissions, me);
     await audit(me, "role.create", b.name);
     return NextResponse.json({ id }, { status: 201 });
   } catch (e) { return handleError(e); }

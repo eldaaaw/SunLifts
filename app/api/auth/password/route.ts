@@ -1,21 +1,20 @@
 import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { z } from "zod";
-import { db } from "@/lib/db";
-import { audit, checkPasswordStrength, hashPassword, requireUser, verifyPassword } from "@/lib/auth";
-import { HttpError } from "@/lib/errors";
+import { audit, requireUser, sessionHash } from "@/lib/auth";
+import { changeOwnPassword } from "@/lib/admin";
+import { COOKIE_NAME } from "@/lib/session-cookie";
 import { handleError } from "@/lib/http";
 
 const body = z.object({ current: z.string().min(1).max(200), next: z.string().max(200) });
 
-// POST /api/auth/password => تغيير كلمة مرور المستخدم الحالي (لأي مستخدم، بلا صلاحية خاصة)
+// POST /api/auth/password => تغيير كلمة مرور المستخدم الحالي (لأي مستخدم، بلا صلاحية خاصة).
+// يمحو «كلمة المرور المؤقتة» (must_change_password) ويُنهي جلساته الأخرى، وتبقى هذه الجلسة.
 export async function POST(req: Request) {
   try {
     const me = await requireUser();
     const { current, next } = body.parse(await req.json());
-    const row = (await db.query(`select password_hash from users where id = $1`, [me.id])).rows[0];
-    if (!row || !(await verifyPassword(current, row.password_hash))) throw new HttpError(400, "كلمة المرور الحالية غير صحيحة");
-    checkPasswordStrength(next);
-    await db.query(`update users set password_hash = $2 where id = $1`, [me.id, await hashPassword(next)]);
+    await changeOwnPassword(me.id, current, next, (await sessionHash((await cookies()).get(COOKIE_NAME)?.value)) ?? undefined);
     await audit(me, "password.change", me.username);
     return NextResponse.json({ ok: true });
   } catch (e) { return handleError(e); }

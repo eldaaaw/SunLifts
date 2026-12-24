@@ -12,7 +12,7 @@ export async function POST(req: Request) {
   try {
     const me = await requirePerm("users.manage");
     const b = body.parse(await req.json());
-    const id = await createUser(b);
+    const id = await createUser(b, me);
     await audit(me, "user.create", b.username);
     return NextResponse.json({ id }, { status: 201 });
   } catch (e) { return handleError(e); }

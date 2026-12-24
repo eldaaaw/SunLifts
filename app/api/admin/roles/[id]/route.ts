@@ -11,7 +11,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     const me = await requirePerm("users.manage");
     const { id } = await params;
     const b = body.parse(await req.json());
-    await updateRole(id, b.name, b.permissions);
+    await updateRole(id, b.name, b.permissions, me);
     await audit(me, "role.update", b.name, b.permissions.join(","));
     return NextResponse.json({ ok: true });
   } catch (e) { return handleError(e); }
@@ -20,7 +20,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   try {
     const me = await requirePerm("users.manage");
     const { id } = await params;
-    await deleteRole(id);
+    await deleteRole(id, me);
     await audit(me, "role.delete", id);
     return NextResponse.json({ ok: true });
   } catch (e) { return handleError(e); }

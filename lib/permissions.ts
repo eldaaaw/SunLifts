@@ -141,6 +141,8 @@ export const isPerm = (v: unknown): v is Perm => PERM_KEYS.includes(v as string)
 export type SessionUser = {
   id: string; username: string; displayName: string; roleId: string; roleName: string;
   isAdmin: boolean; permissions: string[];
+  /** كلمة مرور وضعها المدير: تُغيَّر قبل أي صفحة أخرى (ترحيل 006) */
+  mustChangePassword?: boolean;
 };
 /** المدير يملك كل الصلاحيات دائماً */
 export const can = (u: Pick<SessionUser, "isAdmin" | "permissions"> | null | undefined, perm: Perm) =>

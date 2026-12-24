@@ -2324,3 +2324,6 @@ create or replace function tenant_status(p_id uuid) returns text
 $$;
 revoke all on function session_tenant(text), tenant_status(uuid) from public;
 grant execute on function session_tenant(text), tenant_status(uuid) to elevator_app;
+
+-- كلمة مرور مؤقتة (نفس ترحيل 006_must_change_password)
+alter table users add column if not exists must_change_password boolean not null default false;

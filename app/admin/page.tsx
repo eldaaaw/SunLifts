@@ -65,18 +65,19 @@ export default async function AdminPage() {
             <h2 id="u-h" className="text-lg font-bold">المستخدمون <span className="font-medium tabular-nums text-muted-foreground">({users.length})</span></h2>
             <UserCreateDialog roles={roles} />
           </div>
-          <ul className="divide-y divide-border/40 overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-black/5">{users.map((u) => <UserItem key={u.id} u={u} roles={roles} meId={me.id} />)}</ul>
+          <ul className="divide-y divide-border/40 overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-black/5">{users.map((u) => <UserItem key={u.id} u={u} roles={roles} meId={me.id} meIsAdmin={me.isAdmin} />)}</ul>
         </section>
 
         <TvLinkCard code={tvCode} />
 
-        <section aria-labelledby="r-h" className="space-y-3">
+        {/* الأدوار والصلاحيات لمدير النظام فقط: من يدير المستخدمين بلا دور المدير لا يرفع صلاحيات دوره (lib/admin.ts) */}
+        {me.isAdmin && <section aria-labelledby="r-h" className="space-y-3">
           <div>
             <h2 id="r-h" className="text-lg font-bold">الأدوار والصلاحيات</h2>
             <p className="mt-1 text-sm text-muted-foreground">يسري تعديل الصلاحيات فوراً على من يحملون الدور. الصفحات والأزرار التي لا صلاحية لها تختفي من واجهتهم، ويُرفض الطلب من الخادم أيضاً.</p>
           </div>
           <RolesManager roles={roles} />
-        </section>
+        </section>}
       </div>
     </AppShell>
   );

@@ -32,7 +32,16 @@ export async function destroySession(cookieValue: string | undefined) {
   const sid = await verifySigned(cookieValue);
   if (sid) await unbound.query(`delete from sessions where token_hash = $1`, [sha(sid)]);
 }
-export async function destroyUserSessions(userId: string) { await unbound.query(`delete from sessions where user_id = $1 and tenant_id = $2`, [userId, await requireTenantId()]); }
+/** يُنهي جلسات المستخدم في منشأته، عدا جلسة واحدة إن طُلب إبقاؤها (من يغيّر كلمة مروره يبقى داخلاً) */
+export async function destroyUserSessions(userId: string, exceptTokenHash?: string) {
+  await unbound.query(`delete from sessions where user_id = $1 and tenant_id = $2 and ($3::text is null or token_hash <> $3)`,
+    [userId, await requireTenantId(), exceptTokenHash ?? null]);
+}
+/** بصمة جلسة الكوكي (token_hash)، أو null */
+export async function sessionHash(cookieValue: string | undefined | null): Promise<string | null> {
+  const sid = await verifySigned(cookieValue);
+  return sid ? sha(sid) : null;
+}
 
 /**
  * مستخدم الكوكي (بلا Next، يُختبر وحده). null = غير مسجَّل أو انتهت الجلسة أو الحساب موقوف.
@@ -45,14 +54,15 @@ export async function userFromCookie(cookieValue: string | undefined | null): Pr
   if (!t) return null;                                                     // الجلسة انتهت أو حُذفت
   return withTenant(activeTenantOrThrow(t), async () => {
     const { rows } = await db.query(
-      `select u.id, u.username, u.display_name, u.role_id, r.name as role_name, r.is_admin, r.permissions, s.last_seen_at
+      `select u.id, u.username, u.display_name, u.role_id, r.name as role_name, r.is_admin, r.permissions, s.last_seen_at, u.must_change_password
          from sessions s join users u on u.id = s.user_id join roles r on r.id = u.role_id
         where s.token_hash = $1 and s.expires_at > now() and u.active`, [sha(sid)]);
     const r = rows[0];
     if (!r) return null;
     if (Date.now() - new Date(r.last_seen_at).getTime() > 300_000)        // تمديد الجلسة عند النشاط، مرة كل 5 دقائق كحد أقصى (ومنه «متصل الآن» في فريق العمل)
       await unbound.query(`update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where token_hash = $1`, [sha(sid), String(SESSION_DAYS)]);
-    return { id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, permissions: r.permissions ?? [] };
+    return { id: r.id, username: r.username, displayName: r.display_name, roleId: r.role_id, roleName: r.role_name, isAdmin: r.is_admin, permissions: r.permissions ?? [],
+      mustChangePassword: !!r.must_change_password };
   });
 }
 /** المستخدم الحالي من كوكي الطلب (مرة واحدة لكل طلب) */
@@ -74,10 +84,14 @@ export async function requirePerm(...perms: Perm[]): Promise<SessionUser> {
   return u;
 }
 
-/** للصفحات: بلا جلسة => /login، ومنشأة موقوفة => /suspended، وبلا صلاحية => /no-access */
+/**
+ * للصفحات: بلا جلسة => /login، ومنشأة موقوفة => /suspended، وكلمة مرور مؤقتة => /change-password، وبلا صلاحية => /no-access.
+ * صفحات /change-password و/suspended و/login و/forgot لا تستدعيه (تقرأ المستخدم بنفسها)، فلا حلقة تحويل.
+ */
 export async function pageGuard(...perms: Perm[]): Promise<SessionUser> {
   const u = await currentUserForPage();
   if (!u) redirect("/login");
+  if (u.mustChangePassword) redirect("/change-password");
   if (perms.length && !perms.some((p) => can(u, p))) redirect("/no-access");
   return u;
 }

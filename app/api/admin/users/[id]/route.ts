@@ -13,7 +13,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const me = await requirePerm("users.manage");
     const { id } = await params;
     const b = body.parse(await req.json());
-    await updateUser(id, me.id, b);
+    await updateUser(id, me, b);
     await audit(me, "user.update", id, Object.keys(b).map((k) => (k === "password" ? "كلمة المرور" : k)).join(","));
     return NextResponse.json({ ok: true });
   } catch (e) { return handleError(e); }
@@ -26,7 +26,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     const { password } = z.object({ password: z.string().min(1, "أدخل كلمة المرور").max(200) }).parse(await req.json().catch(() => ({})));
     if (id === me.id) throw new HttpError(409, "لا يمكنك حذف حسابك");   // قبل كلمة المرور: لا «تأكيد» لإجراء مرفوض
     await confirmOwnPassword(me, password, "user.delete");
-    await deleteUser(id, me.id);
+    await deleteUser(id, me);
     await audit(me, "user.delete", id);
     return NextResponse.json({ ok: true });
   } catch (e) { return handleError(e); }

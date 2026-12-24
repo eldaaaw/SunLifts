@@ -314,17 +314,18 @@ test("an identifier that is one user's username and another user's phone signs i
 });
 
 test("users.phone: saved as 05XXXXXXXX, unique within a company (not across companies), non-Saudi numbers rejected", async () => {
-  const gina = await admin.createUser({ username: "gina", displayName: "gina", password: PW, phone: "+966 50 111 2222" });
+  const boss = { id: "00000000-0000-4000-8000-000000000001", isAdmin: true };   // the acting admin (not a row: only isAdmin/id matter)
+  const gina = await admin.createUser({ username: "gina", displayName: "gina", password: PW, phone: "+966 50 111 2222" }, boss);
   try {
     assert.equal((await db.db.query(`select phone from users where id = $1`, [gina])).rows[0].phone, "0501112222");
-    await assert.rejects(admin.createUser({ username: "hank", displayName: "hank", password: PW, phone: "0501112222" }), { status: 409, message: /الجوال/ });
-    await assert.rejects(admin.createUser({ username: "hank", displayName: "hank", password: PW, phone: "12345" }), { status: 400 });
-    await assert.rejects(admin.updateUser(users.erin.id, gina, { phone: "966501112222" }), { status: 409, message: /الجوال/ });
-    await assert.rejects(admin.createUser({ username: "GINA", displayName: "x", password: PW }), { status: 409, message: /اسم المستخدم/ });
+    await assert.rejects(admin.createUser({ username: "hank", displayName: "hank", password: PW, phone: "0501112222" }, boss), { status: 409, message: /الجوال/ });
+    await assert.rejects(admin.createUser({ username: "hank", displayName: "hank", password: PW, phone: "12345" }, boss), { status: 400 });
+    await assert.rejects(admin.updateUser(users.erin.id, boss, { phone: "966501112222" }), { status: 409, message: /الجوال/ });
+    await assert.rejects(admin.createUser({ username: "GINA", displayName: "x", password: PW }, boss), { status: 409, message: /اسم المستخدم/ });
     await assert.rejects(db.db.query(`update users set phone = '+966501112222' where id = $1`, [users.erin.id]), { code: "23514" });
-    await admin.updateUser(gina, gina, { phone: "" });                      // clearing is allowed
-    await admin.updateUser(gina, gina, { phone: "٠٥٠١١١٢٢٢٢" });
-    const other = await db.withTenant(ACME, () => admin.createUser({ username: "gina", displayName: "gina", password: PW, phone: "0501112222" }));
+    await admin.updateUser(gina, { id: gina, isAdmin: false }, { phone: "" });                      // clearing is allowed
+    await admin.updateUser(gina, { id: gina, isAdmin: false }, { phone: "٠٥٠١١١٢٢٢٢" });
+    const other = await db.withTenant(ACME, () => admin.createUser({ username: "gina", displayName: "gina", password: PW, phone: "0501112222" }, boss));
     await db.withTenant(ACME, () => db.db.query(`delete from users where id = $1`, [other]));
   } finally {
     await db.db.query(`delete from users where id = $1`, [gina]);

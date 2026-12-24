@@ -22,7 +22,8 @@
     "test:brand": "node --import tsx --test tests/brand-assets.test.ts",
     "test:storage": "node --import tsx --test tests/storage.test.ts",
     "test:tenancy": "node --import tsx --test tests/tenancy.test.ts",
-    "test:lifecycle": "node --import tsx --test tests/lifecycle.test.ts"
+    "test:lifecycle": "node --import tsx --test tests/lifecycle.test.ts",
+    "test:staff": "node --import tsx --test tests/staff.test.ts"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.21",

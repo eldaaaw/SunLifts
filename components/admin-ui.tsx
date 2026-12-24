@@ -2,7 +2,7 @@
 import { useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Ellipsis, Eye, EyeOff, Pencil, Plus, Trash2, UserCheck, UserX } from "lucide-react";
+import { Ellipsis, Eye, EyeOff, LockOpen, Pencil, Plus, Trash2, UserCheck, UserX } from "lucide-react";
 import { cn } from "cn";
 import { btn, ui } from "./archive-ui";
 import { Button } from "./ui/button";
@@ -146,10 +146,12 @@ export function UserCreateDialog({ trigger }: { roles?: RoleRow[]; trigger?: Rea
 }
 
 /** صف مستخدم: الهوية في البداية، ثم الدور وآخر دخول، والإجراءات في قائمة «المزيد» في النهاية */
-export function UserItem({ u, roles, meId }: { u: UserRow; roles: RoleRow[]; meId: string }) {
+/** meIsAdmin: من لا يملك دور المدير لا يدير حسابات المديرين ولا يمنح دورهم (يُفرض في الخادم أيضاً، lib/admin.ts) */
+export function UserItem({ u, roles, meId, meIsAdmin }: { u: UserRow; roles: RoleRow[]; meId: string; meIsAdmin: boolean }) {
   const a = useAction();
   const [dialog, setDialog] = useState<"edit" | "delete" | null>(null);
   const self = u.id === meId;
+  const manageable = meIsAdmin || !u.isAdmin;
   const last = u.lastLoginAt ? activityLabel(u.lastLoginAt, todayRiyadh()) : null;
   return (
     <li className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4 sm:flex-nowrap ${u.active ? "" : "bg-secondary/40"}`}>
@@ -160,15 +162,16 @@ export function UserItem({ u, roles, meId }: { u: UserRow; roles: RoleRow[]; meI
             <span className="truncate">{u.displayName}</span>
             {self && <span className="text-xs font-normal text-muted-foreground">(أنت)</span>}
           </p>
-          <p className="truncate text-sm text-muted-foreground"><bdi dir="ltr">{u.username}</bdi></p>
+          <p className="truncate text-sm text-muted-foreground"><bdi dir="ltr">{u.username}</bdi>{u.phone && <> · <bdi dir="ltr">{u.phone}</bdi></>}</p>
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 ps-14 sm:ps-0">
         <span className={`rounded-full px-3 py-1 text-xs font-semibold ${u.isAdmin ? "bg-primary/10 text-primary" : "bg-secondary text-foreground/80"}`}>{u.roleName}</span>
         {!u.active && <span className="rounded-full bg-red-50 px-3 py-1 text-xs font-semibold text-red-700">موقوف</span>}
+        {u.mustChangePassword && <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">كلمة مرور مؤقتة</span>}
         <span className="text-sm text-muted-foreground" title={last?.title}>{last ? <>آخر دخول: {last.label}</> : "لم يدخل بعد"}</span>
       </div>
-      <DropdownMenu modal={false}>
+      {manageable && <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button type="button" aria-label={`خيارات ${u.displayName}`} disabled={a.busy}
             className="press-feedback flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-black/5 hover:text-foreground data-[state=open]:bg-black/5 disabled:opacity-50">
@@ -182,14 +185,17 @@ export function UserItem({ u, roles, meId }: { u: UserRow; roles: RoleRow[]; meI
               <DropdownMenuItem onSelect={() => a.run(() => call(`/api/admin/users/${u.id}`, "PATCH", { active: !u.active }))}>
                 {u.active ? <><UserX />إيقاف</> : <><UserCheck />تنشيط</>}
               </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => a.run(async () => { const r = await call(`/api/admin/users/${u.id}/unlock`, "POST", {}); toast.success(r?.cleared ? "فُك قفل الدخول" : "الحساب غير مقفل"); })}>
+                <LockOpen />فك قفل الدخول
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => setDialog("delete")}><Trash2 />حذف</DropdownMenuItem>
             </>
           )}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu>}
       {a.err && <div className="basis-full"><Err m={a.err} /></div>}
-      <UserEditDialog open={dialog === "edit"} onClose={() => setDialog(null)} u={u} roles={roles} />
+      <UserEditDialog open={dialog === "edit"} onClose={() => setDialog(null)} u={u} roles={meIsAdmin ? roles : roles.filter((r) => !r.isAdmin)} />
       {!self && <UserDeleteDialog open={dialog === "delete"} onClose={() => setDialog(null)} u={u} />}
     </li>
   );
@@ -411,11 +417,13 @@ export function RolesManager({ roles }: { roles: RoleRow[] }) {
 }
 
 /* ---------------- كلمة مرور حسابي ---------------- */
-export function PasswordForm() {
+/** afterChange: صفحة يُنتقل إليها بعد النجاح (صفحة «كلمة مرور مؤقتة» تعود للنظام) */
+export function PasswordForm({ afterChange }: { afterChange?: string } = {}) {
   const a = useAction();
+  const router = useRouter();
   const [cur, setCur] = useState(""); const [nw, setNw] = useState(""); const [ok, setOk] = useState(false);
   return (
-    <form className={`${ui.card} grid max-w-md gap-3 p-4`} onSubmit={(e) => { e.preventDefault(); setOk(false); a.run(() => call("/api/auth/password", "POST", { current: cur, next: nw }), () => { setCur(""); setNw(""); setOk(true); }); }}>
+    <form className={`${ui.card} grid max-w-md gap-3 p-4`} onSubmit={(e) => { e.preventDefault(); setOk(false); a.run(() => call("/api/auth/password", "POST", { current: cur, next: nw }), () => { setCur(""); setNw(""); setOk(true); if (afterChange) { router.replace(afterChange); router.refresh(); } }); }}>
       <div><label htmlFor="pw-c" className={ui.label}>كلمة المرور الحالية</label><input id="pw-c" type="password" autoComplete="current-password" className={ui.field} dir="ltr" value={cur} onChange={(e) => setCur(e.target.value)} required /></div>
       <div><label htmlFor="pw-n" className={ui.label}>كلمة المرور الجديدة (8 أحرف فأكثر)</label><input id="pw-n" type="password" autoComplete="new-password" minLength={8} className={ui.field} dir="ltr" value={nw} onChange={(e) => setNw(e.target.value)} required /></div>
       <div className="flex items-center gap-3"><button className={btn.primary} disabled={a.busy}>تغيير كلمة المرور</button>{ok && <span role="status" className="text-sm text-accent-foreground">تم التغيير</span>}</div>

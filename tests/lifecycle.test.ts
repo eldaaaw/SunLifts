@@ -54,7 +54,8 @@ test("a session resolves to its company and status; suspension and reactivation 
     assert.deepEqual(await rt.resolveRequestTenant({ cookie: cookieA }), { id: A, status: "suspended" });
   } finally { await setStatus(A, "active"); }
   assert.deepEqual(await rt.resolveRequestTenant({ cookie: cookieA }), { id: A, status: "active" });
-  assert.equal(await rt.resolveRequestTenant({ cookie: cookieA.slice(0, -1) + "0" }), null, "a forged cookie resolves nothing");
+  const forged = cookieA.slice(0, -1) + (cookieA.endsWith("0") ? "1" : "0");   // always a different last digit
+  assert.equal(await rt.resolveRequestTenant({ cookie: forged }), null, "a forged cookie resolves nothing");
   assert.equal(await rt.resolveRequestTenant({}), null);
 });
 

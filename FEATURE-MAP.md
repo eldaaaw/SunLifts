@@ -32,8 +32,9 @@ Conventions used below:
 | 4A.3 | Runtime role `elevator_app` (no superuser/BYPASSRLS, owns nothing), FORCE RLS, strict `insert_tenant_id()`; `lib/db.ts` refuses a privileged role (also `/api/health`) | 003 |
 | 4A.4 | Login = company code + username or Saudi mobile + password; per-company account buckets; `users.phone` normalized + unique per company; `scripts/create-tenant.ts` replaces the `BASIC_AUTH_*` bootstrap | 004 |
 | 4B.1 | Suspension takes effect on the next request: `session_tenant`/`tenant_status` (SECURITY DEFINER), `TenantSuspendedError` → 403 in APIs and `/suspended` in pages, share links 404, TV code refused + live stream closed on heartbeat, public logos active-only; `scripts/tenant-status.ts` / `deploy/local/tenant-status.sh` | 005 |
+| 4B.2 | Staff hardening: only admins manage roles and admin accounts (a `users.manage` holder can no longer grant the admin role, reset/suspend/delete an admin, or raise their own role's permissions); `users.must_change_password` after an admin sets a password, pages redirect to `/change-password`; unlock-login action; phone and temporary-password badge in the user list | 006 |
 
-Test suites (14): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle.
+Test suites (15): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff.
 
 ---
 
