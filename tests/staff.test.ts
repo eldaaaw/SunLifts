@@ -130,3 +130,38 @@ test("the user list carries phone, admin flag and the temporary-password flag", 
     assert.equal((await admin.listUsers()).find((x) => x.id === ids.boss)!.isAdmin, true);
   } finally { await db.db.query(`update users set phone = '', must_change_password = false where id = $1`, [ids.other]); }
 });
+
+/* ---------- 4B.4: first-run onboarding ---------- */
+
+test("onboardingSteps: each step reflects its own data; staff needs someone besides the owner", async () => {
+  const ob = await import("../lib/onboarding");
+  const none = ob.onboardingSteps({ identityGaps: ["اسم المنشأة"], bankGaps: ["اسم البنك"], hasLogo: false, users: 1, linkShared: false });
+  assert.deepEqual(none.map((s) => [s.key, s.done]), [["company", false], ["bank", false], ["logo", false], ["staff", false], ["link", false]]);
+  assert.match(none[0].detail, /اسم المنشأة/);
+  const all = ob.onboardingSteps({ identityGaps: [], bankGaps: [], hasLogo: true, users: 2, linkShared: true });
+  assert.ok(all.every((s) => s.done));
+  assert.deepEqual(all.map((s) => s.href), ["/admin#company", "/admin#company", "/admin#brand", "/admin#users", "/onboarding#link"]);
+});
+
+test("loadOnboarding: completion follows company data, logo, staff and the shared link; dismissing is remembered", async () => {
+  const ob = await import("../lib/onboarding");
+  let o = await ob.loadOnboarding();
+  assert.equal(o.companyCode, "default");
+  assert.deepEqual(o.steps.map((s) => [s.key, s.done]), [["company", false], ["bank", false], ["logo", false], ["staff", true], ["link", false]]);
+  assert.deepEqual([o.done, o.total, o.complete, o.dismissed], [1, 5, false, false]);
+  try {
+    await db.db.query(`update company_settings set company_name = 'شركة اختبار للمصاعد', tax_legal_name = 'شركة اختبار', vat_number = '300000000000003', cr_number = '1010000000',
+      bank_beneficiary = 'شركة اختبار', bank_name = 'بنك', bank_iban = 'SA0380000000608010167519', logo_url = '/api/brand/logo?v=abc'`);
+    await ob.markLoginLinkShared();
+    o = await ob.loadOnboarding();
+    assert.deepEqual([o.done, o.complete], [5, true]);
+    await ob.dismissOnboarding(true);
+    o = await ob.loadOnboarding();
+    assert.deepEqual([o.dismissed, o.steps.find((s) => s.key === "link")!.done], [true, true], "dismissing keeps the other saved flag");
+    await ob.dismissOnboarding(false);
+    assert.equal((await ob.loadOnboarding()).dismissed, false);
+  } finally {
+    await db.db.query(`update company_settings set company_name = '', tax_legal_name = '', vat_number = '', cr_number = '', bank_beneficiary = '', bank_name = '', bank_iban = '', logo_url = null`);
+    await db.db.query(`delete from app_settings where key = 'onboarding'`);
+  }
+});

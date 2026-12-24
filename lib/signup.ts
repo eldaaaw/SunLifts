@@ -12,8 +12,8 @@ import { checkThrottle, recordFailure, throttledMessage, type Bucket, type Polic
  * تُلغي الدخول بلا رمز المنشأة). الإنشاء الفعلي في signup_tenant (ترحيل 007): منشأة + مالكها في معاملة واحدة.
  */
 export const signupEnabled = () => process.env.SIGNUP_ENABLED === "true";
-/** بعد التسجيل: أول صفحة للمالك */
-export const AFTER_SIGNUP = "/";
+/** بعد التسجيل: أول صفحة للمالك (خطوات تجهيز المنشأة) */
+export const AFTER_SIGNUP = "/onboarding";
 
 /** نفس قائمة reserved_slugs() في القاعدة (اختبار lifecycle يطابقهما) */
 export const RESERVED_SLUGS = ["admin", "api", "app", "www", "support", "help", "login", "signup", "default", "demo", "test", "status",

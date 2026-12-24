@@ -13,6 +13,8 @@ import { CSTATE_COLOR, OTHER_COLOR, PAY_COLOR, PAY_ORDER, QSTATUS, SECTOR_COLORS
 import { DETAIL_PERM, DETAIL_SECTION, type DetailKind } from "@/lib/dashboard-details";
 import { DetailCard } from "@/components/dashboard-detail-card";
 import { pageGuard } from "@/lib/auth";
+import { loadOnboarding } from "@/lib/onboarding";
+import { OnboardingCard } from "@/components/onboarding-card";
 import { can } from "@/lib/permissions";
 import { ReportDialog } from "@/components/report-dialog";
 import { allowedSections } from "@/lib/report-options";
@@ -60,6 +62,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     can(me, "tasks.view") ? todayTaskProgress(me.id, today) : Promise.resolve(null),
     can(me, "tickets.view") ? openTickets() : Promise.resolve([]),
   ]);
+  // بطاقة أول تشغيل لمدير المنشأة حتى تكتمل خطواتها أو يخفيها (lib/onboarding.ts)
+  const onboarding = me.isAdmin ? await loadOnboarding().catch(() => null) : null;
   // أيقونة بطاقة الترحيب لمن لا يملك صلاحية المهام، بوقت اليوم في الرياض: شمس صباحاً، غروب بعد الظهر، قمر ليلاً
   const hour = Number(nowRiyadh().time.slice(0, 2));
   const DayIcon = hour >= 5 && hour < 12 ? Sun : hour >= 12 && hour < 18 ? Sunset : Moon;
@@ -96,6 +100,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     <AppShell active="dashboard" bare>
       <div className="min-h-[calc(100dvh-2.75rem)] bg-transparent px-4 py-8 md:px-6 md:py-10">
       <div className="mx-auto max-w-6xl space-y-8">
+        {onboarding && !onboarding.dismissed && !onboarding.complete && <OnboardingCard o={onboarding} />}
         <header className="space-y-6">
           {/* بطاقة الترحيب (الواجهة الأولى): في البداية (يمين) التحية ثم التاريخ فقط، وفي النهاية (يسار) حلقة إنجاز اليوم —
               وهي وحدها المدخل إلى صفحة المهام. بقياس بطاقات الأقسام (rounded-3xl p-6)، بتدرّج خفيف من الأبيض إلى لون الهوية */}

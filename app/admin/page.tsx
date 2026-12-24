@@ -60,7 +60,7 @@ export default async function AdminPage() {
           </section>
         )}
 
-        <section aria-labelledby="u-h" className="space-y-3">
+        <section id="users" aria-labelledby="u-h" className="scroll-mt-20 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 id="u-h" className="text-lg font-bold">المستخدمون <span className="font-medium tabular-nums text-muted-foreground">({users.length})</span></h2>
             <UserCreateDialog roles={roles} />
