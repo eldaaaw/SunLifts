@@ -105,9 +105,9 @@ export async function renderAccountStatementPdf(id: string, qs: string): Promise
   return printUrl(`${baseUrl()}/print/accounts/${id}?${qs ? `${qs}&` : ""}t=${sig}`);
 }
 
-/** كشف حساب عميل: البنود المفتوحة وأعمارها */
-export async function renderClientStatementPdf(clientId: string): Promise<Buffer> {
-  return printUrl(`${baseUrl()}/print/statement/${clientId}?t=${signPrintToken(`statement:${clientId}`, "full", "statement")}`);
+/** كشف حساب عميل: البنود المفتوحة وأعمارها. portalUserId: بنطاق مستخدم البوابة، داخل الرمز الموقَّع فلا يُحذف */
+export async function renderClientStatementPdf(clientId: string, portalUserId = ""): Promise<Buffer> {
+  return printUrl(`${baseUrl()}/print/statement/${clientId}?p=${portalUserId}&t=${signPrintToken(`statement:${clientId}`, "full", `statement:${portalUserId}`)}`);
 }
 
 async function printUrl(url: string): Promise<Buffer> {

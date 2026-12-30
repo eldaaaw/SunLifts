@@ -13,8 +13,8 @@ const L = ({ children }: { children: ReactNode }) => <span className="ltr">{chil
 const cols = (w: (string | null)[]) => <colgroup>{w.map((x, i) => <col key={i} style={x ? { width: x } : undefined} />)}</colgroup>;
 const date = (d: string | null) => (d ? <L>{slashDate(d)}</L> : "—");
 
-export function ClientStatementSheet({ st, company: co, generatedOn, letterheadUrl }: {
-  st: ClientStatement; generatedOn: string; letterheadUrl: string | null;
+export function ClientStatementSheet({ st, company: co, generatedOn, letterheadUrl, portal = false }: {
+  portal?: boolean; st: ClientStatement; generatedOn: string; letterheadUrl: string | null;
   company: { name: string; vatNumber: string; crNumber: string; beneficiary: string; bank: string; iban: string };
 }) {
   const items = useMemo<Item[]>(() => {
@@ -58,6 +58,7 @@ export function ClientStatementSheet({ st, company: co, generatedOn, letterheadU
         <>
           {st.vat.map((v) => <div key={v.rate} className="rp-note">ضريبة القيمة المضافة <L>{v.rate}%</L>: المبلغ قبل الضريبة <L>{money(v.net)}</L>، الضريبة <L>{money(v.vat)}</L>، الإجمالي <L>{money(v.gross)}</L></div>)}
           {st.credit > 0 && <div className="rp-note">للعميل رصيد دائن قدره <L>{money(st.credit)}</L> على وثائق أخرى، ولم يُخصم من المستحق أعلاه.</div>}
+          {portal && <div className="rp-note">يشمل هذا الكشف وثائق المباني المتاحة في حساب البوابة فقط.</div>}
           <div className="rp-note">المبالغ بالريال السعودي. هذا الكشف ليس فاتورة ضريبية.</div>
         </>
       ) },
@@ -65,6 +66,6 @@ export function ClientStatementSheet({ st, company: co, generatedOn, letterheadU
       { kind: "table", key: "bank", tableClass: "rp", tailRows: 2, colgroup: cols(["40mm", null]), head: null,
         rows: ([["اسم المستفيد", co.beneficiary], ["البنك", co.bank], ["رقم الآيبان", <L key="i">{co.iban}</L>]] as [string, ReactNode][]).map(([k, v]) => <tr key={k} className="tot"><td className="t">{k}</td><td className="t">{v}</td></tr>) },
     ];
-  }, [st, co, generatedOn]);
+  }, [st, co, generatedOn, portal]);
   return <PagedDocument items={items} extraCss={reportCss} headerMm={LAYOUT.headerMm} footerMm={LAYOUT.footerMm} sideMm={LAYOUT.sideMm} letterheadUrl={letterheadUrl} watermark={false} />;
 }

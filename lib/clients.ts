@@ -202,6 +202,10 @@ async function mergeClientsTx(fromId: string, intoId: string): Promise<{ moved: 
     await c.query(`update payments set client_id=$2 where client_id=$1`, [fromId, intoId]);
     // المباني (ومصاعدها) تحمي عميلها أيضاً، فتنتقل معه
     await c.query(`update buildings set client_id=$2 where client_id=$1`, [fromId, intoId]);
+    // البلاغات أيضاً: بلا هذا يفرغ عميلها بحذف القديم فتختفي من بوابته
+    await c.query(`update tickets set client_id=$2 where client_id=$1`, [fromId, intoId]);
+    // مستخدمو البوابة يتبعون مبانيهم إلى العميل الباقي (وإلا حُذفوا مع القديم)
+    await c.query(`update portal_users set client_id=$2 where client_id=$1`, [fromId, intoId]);
     const pick = (a: string | null, b: string | null) => (a && a.trim() ? a : b);
     // الحظر يبقى إن كان أحدهما محظوراً (الدمج لا يرفعه)، والملاحظات تُجمع
     const blocked = into.blacklisted_at ? into : from.blacklisted_at ? from : null;

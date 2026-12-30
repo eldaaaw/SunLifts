@@ -40,18 +40,20 @@ async function rememberedTenantId(): Promise<string | null> {
     return t?.status === "active" ? t.id : null;
   } catch { return null; }             // خارج طلب (سكربت أو اختبار)
 }
+/** هوية منشأة بعينها (البوابة: منشأة جلستها، لا منشأة الطلب) */
+export const tenantBrand = (tenantId: string) => withTenant(tenantId, async () => {
+  const r = (await db.query(`select c.company_name, c.email, c.phone, c.logo_url, c.logo_header_url, c.icon_url, t.slug
+                               from company_settings c join tenants t on t.id = c.tenant_id`)).rows[0] ?? {};
+  const pub = (u: unknown) => { const v = s(u).trim(); return v ? `${v}${v.includes("?") ? "&" : "?"}t=${encodeURIComponent(s(r.slug))}` : null; };
+  return { name: brandName(r.company_name), companyName: s(r.company_name).trim(), email: s(r.email).trim(), phone: s(r.phone).trim(),
+    logoUrl: pub(r.logo_url), logoHeaderUrl: pub(r.logo_header_url), iconUrl: pub(r.icon_url) };
+});
 export const companyBrand = cache(async () => {
   const neutral = { name: brandName(""), companyName: "", email: "", phone: "", logoUrl: null, logoHeaderUrl: null, iconUrl: null };
   try {
     const tenantId = (await optionalTenantId()) ?? (await rememberedTenantId()) ?? (await soleTenantId());
     if (!tenantId) return neutral;
-    return await withTenant(tenantId, async () => {
-      const r = (await db.query(`select c.company_name, c.email, c.phone, c.logo_url, c.logo_header_url, c.icon_url, t.slug
-                                   from company_settings c join tenants t on t.id = c.tenant_id`)).rows[0] ?? {};
-      const pub = (u: unknown) => { const v = s(u).trim(); return v ? `${v}${v.includes("?") ? "&" : "?"}t=${encodeURIComponent(s(r.slug))}` : null; };
-      return { name: brandName(r.company_name), companyName: s(r.company_name).trim(), email: s(r.email).trim(), phone: s(r.phone).trim(),
-        logoUrl: pub(r.logo_url), logoHeaderUrl: pub(r.logo_header_url), iconUrl: pub(r.icon_url) };
-    });
+    return await tenantBrand(tenantId);
   } catch {
     return neutral;
   }

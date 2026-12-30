@@ -60,6 +60,7 @@ export const PERMISSIONS = [
   { key: "agents.view", label: "عرض المناديب والعمولات", group: "المناديب" },
   { key: "agents.manage", label: "إدارة المناديب وتسجيل دفعات العمولات", group: "المناديب" },
   { key: "clients.manage", label: "العملاء (عرض وتعديل ودمج)", group: "البيانات" },
+  { key: "portal.manage", label: "بوابة العملاء (دعوة ملاك المباني وإلغاء وصولهم)", hint: "إتاحة المستحقات المالية في البوابة تتطلب أيضاً صلاحية المطالبات المالية", group: "البيانات" },
   { key: "users.manage", label: "إدارة المستخدمين والأدوار وسجل العمليات", group: "الإدارة" },
 ] as const;
 
@@ -94,7 +95,8 @@ export const MATRIX: MatrixRow[] = [
   { key: "catalog", section: "المبيعات", label: "مكتبة البنود",
     cells: { view: "catalog.view", create: "catalog.add", edit: "catalog.manage", delete: "catalog.manage" } },
   { key: "clients", section: "المبيعات", label: "العملاء", hint: "مفتاح واحد: العرض والتعديل والدمج",
-    cells: { view: "clients.manage", create: "clients.manage", edit: "clients.manage", delete: "clients.manage" } },
+    cells: { view: "clients.manage", create: "clients.manage", edit: "clients.manage", delete: "clients.manage" },
+    extras: [{ perm: "portal.manage", label: "بوابة العملاء" }] },
   { key: "agents", section: "المبيعات", label: "المناديب والعمولات",
     cells: { view: "agents.view", create: "agents.manage", edit: "agents.manage", delete: "agents.manage", approve: "agents.manage" } },
   { key: "inspections", section: "التشغيل", label: "معاينات المواقع",

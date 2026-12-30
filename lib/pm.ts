@@ -38,7 +38,7 @@ const TARGET = `left join lateral (select id, client_id, status, serial_number, 
   left join clients cl on cl.id = coalesce(d.client_id, b.client_id)`;
 const LIVE = `(s.active and (s.contract_root_id is null or (d.status = 'confirmed' and coalesce(ct.state, 'active') = 'active' and coalesce(ct.requires_periodic_visits, true))))`;
 /** المفتوحة: الجارية دائماً، والمجدولة ما دام جدولها وعقده فعّالين (تختفي عند الإيقاف وتعود عند الاستئناف) */
-const OPEN = `(v.status = 'in_progress' or (v.status = 'scheduled' and ${LIVE}))`;
+export const OPEN = `(v.status = 'in_progress' or (v.status = 'scheduled' and ${LIVE}))`;
 
 export async function listSchedules(today = todayRiyadh()): Promise<PmSchedule[]> {
   const { rows } = await db.query(
@@ -74,7 +74,7 @@ export async function pmStats(today = todayRiyadh(), userId?: string): Promise<P
       where $2::uuid is null or v.assigned_to = $2`, [today, userId ?? null])).rows[0];
 }
 
-const VISIT = `select v.*, s.frequency, s.contract_root_id, s.building_id, s.elevator_id, s.checklist, s.notes as schedule_notes, ${LIVE} as live,
+export const VISIT = `select v.*, s.frequency, s.contract_root_id, s.building_id, s.elevator_id, s.checklist, s.notes as schedule_notes, ${LIVE} as live,
     cl.name as client_name, cl.phone as client_phone, coalesce(nullif(btrim(d.internal_name), ''), '') as internal_name,
     coalesce(nullif(b.address, ''), d.project_location, '') as address, coalesce(nullif(u.display_name, ''), u.username, '') as assigned_name,
     (select count(*)::int from pm_visit_items i where i.visit_id = v.id and i.result = 'fail') as failed

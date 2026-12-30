@@ -35,6 +35,21 @@ export async function verifySigned(value: string | undefined | null): Promise<st
   return eq(await hmac(secret("session"), "session", sid), mac) ? sid : null;
 }
 
+/**
+ * كوكي بوابة العملاء: اسم آخر وتوقيع بوسم آخر («portal:»)، ومساره /portal وحده فلا يرسله المتصفح إلى مسارات الموظفين.
+ * قيمة أحد الكوكيين لا تصلح في الآخر. المعرّف: «المنشأة.عشوائي» (lib/portal-auth.ts).
+ */
+export const PORTAL_COOKIE = "elev_portal";
+export const portalCookieOptions = (secure: boolean) =>
+  ({ httpOnly: true, sameSite: "lax", secure, path: "/portal", maxAge: SESSION_COOKIE_MAX_AGE }) as const;
+export async function signPortalSid(sid: string) { return `${sid}.${await hmac(secret("session"), "portal", sid)}`; }
+export async function verifyPortalSigned(value: string | undefined | null): Promise<string | null> {
+  const i = value?.lastIndexOf(".") ?? -1;
+  if (!value || i < 1) return null;
+  const sid = value.slice(0, i);
+  return eq(await hmac(secret("session"), "portal", sid), value.slice(i + 1)) ? sid : null;
+}
+
 /** مفتاح داخلي يرسله Puppeteer (يفتح التطبيق من داخل الحاوية) ليتجاوز تسجيل الدخول. يُولَّد ويُتحقق منه في العملية نفسها */
 export const internalKey = () => hmac(secret("render"), "internal", "print");
 export async function isInternal(v: string | null) { return !!v && eq(v, await internalKey()); }

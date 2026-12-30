@@ -26,6 +26,7 @@
     "test:staff": "node --import tsx --test tests/staff.test.ts",
     "test:recovery": "node --import tsx --test tests/recovery.test.ts",
     "test:renewals-aging": "node --import tsx --test tests/renewals-aging.test.ts",
+    "test:customer-portal": "node --import tsx --test tests/customer-portal.test.ts",
     "test:pm": "node --import tsx --test tests/pm.test.ts"
   },
   "dependencies": {

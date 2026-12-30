@@ -11,9 +11,10 @@ export const dynamic = "force-dynamic";
 // صفحة داخلية يفتحها Puppeteer فقط (رمز HMAC يوقّع العميل)
 export default async function ClientStatementPrint({ params, searchParams }: { params: Promise<{ clientId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { clientId } = await params;
-  const { t } = await searchParams;
-  if (!verifyPrintToken(`statement:${clientId}`, "full", typeof t === "string" ? t : "", "statement")) notFound();
-  const [st, c, settings] = await Promise.all([clientStatement(clientId), requireBankDetails(), loadSettings()]);
-  return <ClientStatementSheet st={st} generatedOn={todayRiyadh()} letterheadUrl={settings.letterheadUrl}
+  const { t, p } = await searchParams;
+  const portalUser = typeof p === "string" ? p : "";
+  if (!verifyPrintToken(`statement:${clientId}`, "full", typeof t === "string" ? t : "", `statement:${portalUser}`)) notFound();
+  const [st, c, settings] = await Promise.all([clientStatement(clientId, portalUser || undefined), requireBankDetails(), loadSettings()]);
+  return <ClientStatementSheet st={st} portal={!!portalUser} generatedOn={todayRiyadh()} letterheadUrl={settings.letterheadUrl}
     company={{ name: c.companyName, vatNumber: c.vatNumber, crNumber: c.crNumber, beneficiary: c.bankBeneficiary, bank: c.bankName, iban: c.bankIban }} />;
 }

@@ -91,13 +91,21 @@ export type ClientStatement = {
   buckets: Record<AgingBucket, number>; total: number; overdue: number; credit: number;
   vat: { rate: number; net: number; vat: number; gross: number }[];
 };
-export async function clientStatement(clientId: string): Promise<ClientStatement> {
+/** كشف العميل كله، وبلا رصيد => 409 */
+export async function clientStatement(clientId: string, portalUserId?: string): Promise<ClientStatement> {
+  const st = await openStatement(clientId, portalUserId);
+  if (!st.lines.length) throw new HttpError(409, "لا رصيد مستحق على هذا العميل");
+  return st;
+}
+/** portalUserId: ما يراه مستخدم البوابة وحده (portal_document_visible: وثائق كل مبانيها ممنوحة له) */
+export async function openStatement(clientId: string, portalUserId?: string): Promise<ClientStatement> {
+  const scope = portalUserId === undefined ? "" : "and portal_document_visible($2, root_id)", args = portalUserId === undefined ? [clientId] : [clientId, portalUserId];
   const c = UUID.test(clientId) ? (await db.query(`select name, phone, vat_number, address from clients where id = $1`, [clientId])).rows[0] : null;
   if (!c) throw new HttpError(404, "العميل غير موجود");
   const [docs, lines] = await Promise.all([
-    db.query(`select * from (select 'contract' as kind, serial_number, billable, settled, outstanding, credit from contract_balances where client_id = $1 and state <> 'cancelled'
-                             union all select 'quote', serial_number, billable, settled, outstanding, credit from quote_balances where client_id = $1 and quote_status in ('approved', 'executed')) x order by serial_number`, [clientId]),
-    db.query(`select a.*, i.issued_at from receivable_aging a left join invoices i on i.id = a.invoice_id where a.client_id = $1 order by a.due_on nulls last, a.invoice_number, a.serial_number`, [clientId]),
+    db.query(`select * from (select 'contract' as kind, serial_number, billable, settled, outstanding, credit from contract_balances where client_id = $1 and state <> 'cancelled' ${scope}
+                             union all select 'quote', serial_number, billable, settled, outstanding, credit from quote_balances where client_id = $1 and quote_status in ('approved', 'executed') ${scope}) x order by serial_number`, args),
+    db.query(`select a.*, i.issued_at from receivable_aging a left join invoices i on i.id = a.invoice_id where a.client_id = $1 ${scope} order by a.due_on nulls last, a.invoice_number, a.serial_number`, args),
   ]);
   const st: ClientStatement = {
     client: { name: c.name, phone: c.phone ?? "", vatNumber: c.vat_number ?? "", address: c.address ?? "" },
@@ -106,7 +114,6 @@ export async function clientStatement(clientId: string): Promise<ClientStatement
       vatRate: Number(l.vat_rate), ...splitGross(Number(l.amount), Number(l.vat_rate)), amount: Number(l.amount) })),
     buckets: zero(), total: 0, overdue: 0, credit: round2(docs.rows.reduce((n, d) => n + Number(d.credit), 0)), vat: [],
   };
-  if (!st.lines.length) throw new HttpError(409, "لا رصيد مستحق على هذا العميل");
   lines.rows.forEach((l, i) => {
     const x = st.lines[i], b = l.bucket as AgingBucket;
     st.buckets[b] = round2(st.buckets[b] + x.amount); st.total = round2(st.total + x.amount);
