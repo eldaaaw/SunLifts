@@ -24,7 +24,8 @@
     "test:tenancy": "node --import tsx --test tests/tenancy.test.ts",
     "test:lifecycle": "node --import tsx --test tests/lifecycle.test.ts",
     "test:staff": "node --import tsx --test tests/staff.test.ts",
-    "test:recovery": "node --import tsx --test tests/recovery.test.ts"
+    "test:recovery": "node --import tsx --test tests/recovery.test.ts",
+    "test:pm": "node --import tsx --test tests/pm.test.ts"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.21",

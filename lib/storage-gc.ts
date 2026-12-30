@@ -7,7 +7,7 @@ import { sha256, storage, storageKey } from "./storage";
  *  1. قبل الرفع: حجز «احذف بعد ساعة» للمفتاح الجديد (storeNew)، ثم الرفع.
  *  2. معاملة الصف الذي يشير إلى الملف تحذف الحجز نفسه (claimStored). إن فشلت المعاملة أو انقطع الطلب بقي الحجز،
  *     فيحذف الكنّاس الملفَ بعد ساعة، على Postgres وS3 معاً.
- *  3. حذف صف أو تغيير storage_key يضيف المفتاح القديم إلى الطابور فوراً بمشغّل (trigger) على الجداول الأربعة،
+ *  3. حذف صف أو تغيير storage_key يضيف المفتاح القديم إلى الطابور فوراً بمشغّل (trigger) على الجداول الخمسة،
  *     ومنه الحذف المتسلسل (حذف معاينة يحذف صورها). بعد الالتزام يُكنس فوراً (afterCommitSweep)، والكنّاس الدوري يكمل ما فات.
  *  الكنّاس لا يحذف ملفاً ما زال صف يشير إليه أبداً (تحقق قبل كل حذف).
  */
@@ -42,6 +42,7 @@ export async function isReferenced(key: string, q: Q = db): Promise<boolean> {
     `select exists (select 1 from inspection_photos where storage_key = $1)
          or exists (select 1 from client_blacklist_files where storage_key = $1)
          or exists (select 1 from civil_defense_proofs where storage_key = $1)
+         or exists (select 1 from pm_visit_attachments where storage_key = $1)
          or exists (select 1 from brand_assets where storage_key = $1) as ref`, [key])).rows[0].ref;
 }
 

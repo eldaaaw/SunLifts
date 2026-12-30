@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { db, withTenant } from "@/lib/db";
-import { renderPdf } from "@/lib/pdf";
+import { renderPdf, renderPmVisitPdf } from "@/lib/pdf";
 import { activeShareLink } from "@/lib/tenants";
 import { clientIp } from "@/lib/client-ip";
 import { SlidingWindowLimiter } from "@/lib/rate-limit";
+import { getPmVisit } from "@/lib/pm";
+import { pmReportName } from "@/lib/pm-types";
 import { contentDisposition, documentFileName } from "@/lib/file-name";
 
 export const runtime = "nodejs"; // Puppeteer لا يعمل على Edge
@@ -28,18 +30,31 @@ async function serve(tenantId: string, id: string): Promise<NextResponse> {
     `select d.status, d.serial_number, c.name as client_name,
             case when (d.meta->>'showBuildingName')::boolean then nullif(btrim(d.internal_name), '') end as building
        from documents d left join clients c on c.id = d.client_id where d.id = $1`, [id])).rows[0];
-  if (!doc || doc.status === "draft") return gone(404);
-  const cacheKey = `${tenantId}:${id}`;
-  let hit = cache.get(cacheKey);
+  if (!doc) return servePmVisit(tenantId, id);
+  if (doc.status === "draft") return gone(404);
+  const pdf = await cached(`${tenantId}:${id}`, () => renderPdf(id, "full", "contract"));    // نسخة العميل فقط: لا مرفقات ولا نسخة داخلية
+  return file(pdf, documentFileName([doc.client_name, doc.building, doc.serial_number]), `${doc.serial_number}.pdf`);
+}
+
+/** تقرير زيارة صيانة وقائية: المكتملة فقط */
+async function servePmVisit(tenantId: string, id: string): Promise<NextResponse> {
+  const v = await getPmVisit(id);
+  if (v?.status !== "completed") return gone(404);
+  return file(await cached(`${tenantId}:${id}`, () => renderPmVisitPdf(id)), documentFileName(pmReportName(v)), `pm-visit-${v.date}.pdf`);
+}
+
+async function cached(key: string, render: () => Promise<Buffer>): Promise<Buffer> {
+  let hit = cache.get(key);
   if (!hit || Date.now() - hit.at > 600_000) {
-    hit = { pdf: await renderPdf(id, "full", "contract"), at: Date.now() };    // نسخة العميل فقط: لا مرفقات ولا نسخة داخلية
-    cache.set(cacheKey, hit);
+    hit = { pdf: await render(), at: Date.now() };
+    cache.set(key, hit);
     if (cache.size > 20) cache.delete(cache.keys().next().value!);
   }
-  return new NextResponse(new Uint8Array(hit.pdf), {
-    headers: {
-      "Content-Type": "application/pdf", "Content-Disposition": contentDisposition("inline", documentFileName([doc.client_name, doc.building, doc.serial_number]), `${doc.serial_number}.pdf`),
-      "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer",
-    },
-  });
+  return hit.pdf;
 }
+const file = (pdf: Buffer, name: string, ascii: string) => new NextResponse(new Uint8Array(pdf), {
+  headers: {
+    "Content-Type": "application/pdf", "Content-Disposition": contentDisposition("inline", name, ascii),
+    "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer",
+  },
+});

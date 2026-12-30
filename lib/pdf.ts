@@ -76,6 +76,11 @@ export async function renderInspectionPdf(id: string): Promise<Buffer> {
   return printUrl(`${baseUrl()}/print/inspection/${id}?t=${signPrintToken(`inspection:${id}`, "full", "inspection")}`);
 }
 
+/** تقرير زيارة صيانة وقائية مكتملة */
+export async function renderPmVisitPdf(id: string): Promise<Buffer> {
+  return printUrl(`${baseUrl()}/print/pm/${id}?t=${signPrintToken(`pm:${id}`, "full", "pm")}`);
+}
+
 /** ستيكرات مصاعد العقد (A5، صفحة لكل مصعد). ids بترتيبها كما في الرابط؛ base = عنوان الموقع لرابط رمز QR */
 export async function renderStickersPdf(rootId: string, ids: string[], base: string): Promise<Buffer> {
   const list = ids.join(",");

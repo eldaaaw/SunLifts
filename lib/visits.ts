@@ -179,7 +179,7 @@ async function visitContacts(rootId: string): Promise<VisitContacts> {
 const mapUrlSql = (r: string) => `coalesce((select map_url from contract_locations where contract_root_id = ${r}),
   (select nullif(btrim(x.meta->>'googleMapsUrl'), '') from documents x where x.root_id = ${r} order by (x.status = 'confirmed') desc, x.revision desc limit 1),
   (select map_url from inspections where contract_root_id = ${r} and map_url is not null order by updated_at desc limit 1))`;
-async function contractMapUrl(rootId: string): Promise<string> {
+export async function contractMapUrl(rootId: string): Promise<string> {
   const { rows } = await db.query<{ url: string | null }>(`select ${mapUrlSql("$1::uuid")} as url`, [rootId]);
   return rows[0]?.url ?? "";
 }

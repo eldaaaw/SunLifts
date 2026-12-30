@@ -117,6 +117,7 @@ export async function deleteBuilding(id: string): Promise<string> {
   if (!isUuid(id)) throw new HttpError(404, "المبنى غير موجود");
   const n = Number((await db.query(`select count(*) n from elevators where building_id = $1`, [id])).rows[0].n);
   if (n > 0) throw new HttpError(409, "في المبنى مصاعد مسجلة. احذفها أولاً.");
+  if ((await db.query(`select 1 from pm_schedules where building_id = $1 limit 1`, [id])).rowCount) throw new HttpError(409, "على المبنى جدول صيانة وقائية. احذفه أو أبقِ المبنى حفاظاً على سجله.");
   const r = (await db.query(`delete from buildings b where id = $1 returning ${BUILDING_DISPLAY} as name`, [id])).rows[0];
   if (!r) throw new HttpError(404, "المبنى غير موجود (ربما حُذف)");
   return r.name;
@@ -142,6 +143,7 @@ export async function deleteElevator(id: string): Promise<string> {
   const u = (await db.query(`select (select count(*) from tickets where elevator_id = $1)::int as t, (select count(*) from contract_elevators_link where elevator_id = $1)::int as c`, [id])).rows[0];
   if (u.t > 0) throw new HttpError(409, "على هذا المصعد بلاغات مسجلة، فلا يُحذف حفاظاً على سجله.");
   if (u.c > 0) throw new HttpError(409, "المصعد مشمول بعقد. أزله من «مباني ومصاعد العقد» في العقد أولاً.");
+  if ((await db.query(`select 1 from pm_schedules where elevator_id = $1 limit 1`, [id])).rowCount) throw new HttpError(409, "على هذا المصعد جدول صيانة وقائية. احذفه أو أبقِ المصعد حفاظاً على سجله.");
   const r = (await db.query(`delete from elevators where id = $1 returning name_or_number`, [id])).rows[0];
   if (!r) throw new HttpError(404, "المصعد غير موجود (ربما حُذف)");
   return r.name_or_number;

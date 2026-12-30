@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { MAX_PHOTOS, PHOTO_CAPTION_HINTS } from "@/lib/inspection-types";
 
 /* ---------- الصور: تُصغَّر في المتصفح (حتى 1600px) قبل الرفع ---------- */
-async function shrink(file: File): Promise<Blob> {
+export async function shrink(file: File): Promise<Blob> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("تعذّر قراءة الصورة")); im.src = url; });

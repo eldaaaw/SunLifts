@@ -2,6 +2,7 @@ import { db, withTx } from "./db";
 import { HttpError } from "./errors";
 import { setTracking } from "./tracking";
 import type { ContractState } from "./tracking-labels";
+import { afterCommitSweep } from "./storage-gc";
 
 /** سبب الحذف منظّفاً، أو خطأ إن كان فارغاً أو طويلاً. يُستدعى قبل التحقق من الرقم السري، ومرة أخرى عند الحذف */
 export function checkDeleteReason(reason: string): string {
@@ -20,7 +21,7 @@ export function checkDeleteReason(reason: string): string {
 export async function purgeContract(rootId: string, reason: string, by: string): Promise<{ serial: string | null }> {
   if (!/^[0-9a-f-]{36}$/i.test(rootId)) throw new HttpError(404, "العقد غير موجود");
   const why = checkDeleteReason(reason);
-  return withTx(async (c) => {
+  const done = await withTx(async (c) => {
     const docs = (await c.query(`select * from documents where root_id = $1 order by revision for update`, [rootId])).rows;
     if (docs.length === 0) throw new HttpError(404, "العقد غير موجود");
     if (docs[0].doc_type !== "contract") throw new HttpError(400, "هذا ليس عقداً");
@@ -47,6 +48,9 @@ export async function purgeContract(rootId: string, reason: string, by: string):
       visits: (await c.query('select * from monthly_visits where contract_root_id=$1', [rootId])).rows,
       visitHistory: (await c.query('select h.* from visit_history h join monthly_visits v on v.id=h.visit_id where v.contract_root_id=$1 order by h.id', [rootId])).rows,
       visitTemplates: (await c.query('select * from visit_checklist_templates where contract_root_id=$1', [rootId])).rows,
+      pmSchedules: (await c.query(`select * from pm_schedules where contract_root_id = $1`, [rootId])).rows,
+      pmVisits: (await c.query(`select v.* from pm_visits v join pm_schedules s on s.id = v.schedule_id where s.contract_root_id = $1 order by v.due_date`, [rootId])).rows,
+      pmItems: (await c.query(`select i.* from pm_visit_items i join pm_visits v on v.id = i.visit_id join pm_schedules s on s.id = v.schedule_id where s.contract_root_id = $1 order by i.visit_id, i.position`, [rootId])).rows,
       commission: (await c.query(`select * from commissions where root_id = $1`, [rootId])).rows[0] ?? null,
       externalTransactions: (await c.query(`select * from external_transactions where contract_root_id = $1 order by occurred_on`, [rootId])).rows,
     };
@@ -58,6 +62,8 @@ export async function purgeContract(rootId: string, reason: string, by: string):
     await c.query(`update tasks set contract_root = null where contract_root = $1`, [rootId]);
     return { serial };
   });
+  await afterCommitSweep();   // صور زيارات الصيانة الوقائية وتواقيعها حُذفت بالتسلسل ودخلت طابور التنظيف
+  return done;
 }
 
 /**
@@ -97,6 +103,7 @@ export async function purgeQuote(rootId: string, reason: string, by: string): Pr
       links: {
         tickets: await rows(`select id, number from tickets where quote_root_id = $1`, [rootId]),
         visits: await rows(`select id from monthly_visits where quote_root_id = $1`, [rootId]),
+        pmVisits: await rows(`select id from pm_visits where quote_root_id = $1`, [rootId]),
         inspections: await rows(`select id from inspections where quote_root_id = $1`, [rootId]),
       },
     };

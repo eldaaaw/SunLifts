@@ -40,6 +40,7 @@ const GROUPS: { key: string; label: string; items: NavEntry[] }[] = [
   ] },
   { key: "operations", label: "العمليات", items: [
     { key: "visits", href: "/visits", label: "الزيارات الدورية", shortLabel: "الزيارات", perms: ["visits.view"] },
+    { key: "pm", href: "/pm", label: "الصيانة الوقائية", shortLabel: "الوقائية", perms: ["visits.view"] },
     { key: "executions", href: "/executions", label: "التنفيذ", shortLabel: "التنفيذ", perms: ["quotes.view"] },
     { key: "tickets", href: "/tickets", label: "البلاغات", shortLabel: "البلاغات", perms: ["tickets.view"] },
     { key: "inspections", href: "/inspections", label: "معاينات المواقع", shortLabel: "المعاينات", perms: ["inspections.view"] },

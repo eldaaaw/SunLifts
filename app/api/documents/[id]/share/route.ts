@@ -4,20 +4,13 @@ import { db, requireTenantId } from "@/lib/db";
 import { loadDocument } from "@/lib/documents";
 import { audit, requireDoc } from "@/lib/auth";
 import { signShare, SHARE_DAYS } from "@/lib/share";
+import { publicBaseUrl } from "@/lib/public-url";
 import { waNumber } from "@/lib/phone";
 import { computeTotals, contractTotals, money } from "@/lib/totals";
 import { handleError } from "@/lib/http";
 import { HttpError } from "@/lib/errors";
 
 const body = z.object({ to: z.enum(["client", "agent"]), agentId: z.string().uuid().optional() });
-
-/** عنوان الموقع العام للرابط: PUBLIC_BASE_URL إن وُجد، وإلا من ترويسات الطلب (Cloudflare Tunnel) */
-function baseUrl(req: Request) {
-  const env = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
-  if (env) return env;
-  const h = req.headers, host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
-  return `${h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https")}://${host}`;
-}
 
 // POST /api/documents/:id/share  { to: "client" | "agent", agentId? }
 // يُنشئ رابطاً مؤقتاً لنسخة العميل ورسالة واتساب جاهزة، ويسجّل العملية. لا يُرسَل شيء تلقائياً: المستخدم يضغط «إرسال» في واتساب.
@@ -34,7 +27,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const isContract = doc.docType === "contract";
     const kind = isContract ? "عقد الصيانة" : "عرض السعر";
     const { token, expiresAt } = signShare(await requireTenantId(), id);
-    const url = `${baseUrl(req)}/s/${token}`;
+    const url = `${publicBaseUrl(req)}/s/${token}`;
     const expires = `الرابط صالح لمدة ${SHARE_DAYS} أيام.`;
     let name = doc.client.name, phone = doc.client.phone as string | undefined, text: string;
 

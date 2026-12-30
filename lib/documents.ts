@@ -110,8 +110,14 @@ export async function loadDocument(id: string, q: Q = db): Promise<DocumentData 
 /* ------------------------------------------------------------------ */
 /* حفظ مسودة (إنشاء أو تحديث). الأرقام تُحسب هنا لا من الواجهة.        */
 /* ------------------------------------------------------------------ */
-export async function saveDraft(input: DocumentInput, userId?: string): Promise<string> {
+/** link.pmVisitId: عرض من بنود زيارة صيانة وقائية بها خلل (lib/pm-quote.ts): تُقفل الزيارة وتُربط بالعرض في المعاملة نفسها */
+export async function saveDraft(input: DocumentInput, userId?: string, link: { pmVisitId?: string } = {}): Promise<string> {
   return withTx(async (c) => {
+    if (link.pmVisitId) {
+      const v = (await c.query(`select status, quote_root_id from pm_visits where id = $1 for update`, [link.pmVisitId])).rows[0];
+      if (!v || v.status !== 'completed') throw new HttpError(409, 'أنهِ الزيارة أولاً قبل إنشاء عرض السعر');
+      if (v.quote_root_id) throw new HttpError(409, 'صدر عرض سعر لهذه الزيارة بالفعل');
+    }
     // Lock the source visit before creating a quote: double submission cannot create two drafts.
     let visitRoot: string | undefined;
     if (input.fromVisit) {
@@ -235,6 +241,7 @@ export async function saveDraft(input: DocumentInput, userId?: string): Promise<
       await c.query(`update documents set renewal_of_contract_id = $2 where id = $1`, [rootId, input.renewalOf]);
       await c.query(`insert into contract_elevators_link (contract_root_id, elevator_id) select $1, elevator_id from contract_elevators_link where contract_root_id = $2 on conflict do nothing`, [rootId, input.renewalOf]);
     }
+    if (link.pmVisitId) await c.query(`update pm_visits set quote_root_id = $2, updated_at = now() where id = $1`, [link.pmVisitId, rootId]);
     if (input.fromVisit) {
       await c.query("select set_config('app.visit_user',$1,true)", [userId ?? '']);
       await c.query('update monthly_visits set quote_root_id=$2,version=version+1,updated_at=now() where id=$1 and quote_root_id is distinct from $2::uuid', [input.fromVisit,rootId]);

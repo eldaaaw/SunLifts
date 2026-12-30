@@ -5,7 +5,7 @@ import { s3ConfigFromEnv, s3Driver } from "./storage-s3";
 
 /**
  * تخزين الملفات خلف واجهة واحدة. المفاتيح منطقية هرمية بأحرف صغيرة، فريدة لكل رفع ولا تُستبدل أبداً:
- *   inspection-photos/<uuid>، blacklist/<uuid>، civil-defense/<uuid>، brand/<الخانة>/<uuid>.
+ *   inspection-photos/<uuid>، blacklist/<uuid>، civil-defense/<uuid>، pm-photos/<uuid>، pm-signatures/<uuid>، brand/<الخانة>/<uuid>.
  * المشغّل: STORAGE_DRIVER=postgres (الافتراضي، جدول stored_files داخل القاعدة فيدخل في pg_dump؛ للتطوير والاختبارات)
  *          أو STORAGE_DRIVER=s3 (Cloudflare R2 / S3 / MinIO، lib/storage-s3.ts).
  * لا يقرأ أي كود الملفات إلا عبر هذه الدوال، ولا يُكتب ملف إلا عبر lib/storage-gc.ts (حجز التنظيف قبل الرفع).

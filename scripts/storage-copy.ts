@@ -23,7 +23,7 @@ async function copyTenant(from: DriverName, to: DriverName, dryRun: boolean) {
   const src = createDriver(from), dst = createDriver(to);
   const keys = (await db.query(
     `select storage_key k from inspection_photos union select storage_key from client_blacklist_files
-     union select storage_key from civil_defense_proofs union select storage_key from brand_assets order by 1`)).rows.map((r) => r.k as string);
+     union select storage_key from civil_defense_proofs union select storage_key from pm_visit_attachments union select storage_key from brand_assets order by 1`)).rows.map((r) => r.k as string);
   const out = { total: keys.length, copied: 0, skipped: 0, missing: [] as string[], failed: [] as string[] };
   for (const key of keys) {
     try {

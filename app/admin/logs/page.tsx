@@ -23,6 +23,9 @@ const ACTION: Record<string, string> = {
   "civil-defense.create": "جدولة مساندة", "civil-defense.update": "تعديل مساندة", "civil-defense.delete": "حذف مساندة",
   "civil-defense.proof": "رفع إثبات مساندة", "civil-defense.proof-delete": "حذف إثبات مساندة",
   "task.create": "إضافة مهمة", "task.update": "تعديل مهمة", "task.done": "إنجاز مهمة", "task.reopen": "إعادة فتح مهمة", "task.delete": "حذف مهمة",
+  "pm.schedule.create": "إضافة جدول صيانة وقائية", "pm.schedule.update": "تعديل جدول صيانة وقائية", "pm.schedule.pause": "إيقاف جدول صيانة وقائية", "pm.schedule.resume": "استئناف جدول صيانة وقائية", "pm.schedule.delete": "حذف جدول صيانة وقائية",
+  "pm.visit.start": "بدء زيارة صيانة وقائية", "pm.visit.reschedule": "تغيير موعد زيارة صيانة وقائية", "pm.visit.assign": "تكليف زيارة صيانة وقائية", "pm.visit.complete": "إنهاء زيارة صيانة وقائية",
+  "pm.visit.quote": "عرض سعر من زيارة صيانة وقائية", "pm.visit.pdf": "تحميل تقرير صيانة وقائية", "pm.visit.share": "مشاركة تقرير صيانة وقائية",
   "client.notes": "ملاحظات عميل", "client.blacklist": "إضافة عميل للقائمة السوداء", "client.unblacklist": "رفع حظر عميل",
 };
 // العمليات الحساسة تُلوَّن نقطتها: الحمراء للفشل والحذف، والكهرمانية للحظر والإيقاف

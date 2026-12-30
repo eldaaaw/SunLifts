@@ -9,26 +9,27 @@ const pool = new pg.Pool({
 // لكل مستأجر نشط في سياقه (app.tenant_id للمعاملة وحدها): الدالة ترى عقود المستأجر وحده تحت RLS
 async function run() {
   const tenants = (await pool.query("select id from active_tenant_ids() as id")).rows.map((r) => r.id);
-  let added = 0;
-  for (const t of tenants) {
+  const added = { generate_monthly_visits: 0, generate_pm_visits: 0 };
+  // معاملة لكل دالة: تعذّر إحداهما لا يُلغي ما أنشأته الأخرى
+  for (const t of tenants) for (const fn of Object.keys(added)) {
     const c = await pool.connect();
     try {
       await c.query("begin");
       await c.query("select set_config('app.tenant_id', $1, true)", [t]);
-      added += (await c.query("select generate_monthly_visits() as added")).rows[0].added;
+      added[fn] += (await c.query(`select ${fn}() as added`)).rows[0].added;
       await c.query("commit");
     } catch (e) {
       await c.query("rollback").catch(() => {});
       throw e;
     } finally { c.release(); }
   }
-  console.log(`${new Date().toISOString()} Monthly visits generated: ${added} (${tenants.length} tenants)`);
+  console.log(`${new Date().toISOString()} Monthly visits generated: ${added.generate_monthly_visits}, PM visits: ${added.generate_pm_visits} (${tenants.length} tenants)`);
 }
 if (process.argv.includes("--watch")) {
   const tick = () =>
     run().catch(() =>
       console.error(
-        "Monthly visit generation failed. Check database connectivity and migration 012.",
+        "Monthly visit generation failed. Check database connectivity and migrations.",
       ),
     );
   await tick();
