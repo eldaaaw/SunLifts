@@ -16,13 +16,13 @@ export default async function TicketsPage({ searchParams }: { searchParams: Prom
   const me = await pageGuard("tickets.view");
   const ticket = (await searchParams).ticket;
   const openId = typeof ticket === "string" ? ticket : null;
-  // التكليف لمن يدير الفرق والجهات الخارجية
-  const canAssign = can(me, "users.manage");
+  // التكليف لمن يوزّع البلاغات أو يدير الفرق والجهات الخارجية
+  const canDispatch = can(me, "tickets.dispatch"), canAssign = canDispatch || can(me, "users.manage");
   const options = canAssign ? await assignOptions() : undefined;
   return (
     <AppShell active="tickets">
       {/* حذف البلاغ للمدير فقط (إجراء هدّام) */}
-      <TicketsBoard initial={await listTickets()} openId={openId} canQuote={can(me, "quotes.create")} canDelete={me.isAdmin} clients={await listTicketClients()} receivers={await receiverOptions()} meId={me.id} serverNow={requestTime()} assign={options} />
+      <TicketsBoard initial={await listTickets()} openId={openId} canQuote={can(me, "quotes.create")} canDelete={me.isAdmin} canDispatch={canDispatch} clients={await listTicketClients()} receivers={await receiverOptions()} meId={me.id} serverNow={requestTime()} assign={options} />
     </AppShell>
   );
 }

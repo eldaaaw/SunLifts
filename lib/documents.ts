@@ -113,7 +113,7 @@ export async function loadDocument(id: string, q: Q = db): Promise<DocumentData 
 /* حفظ مسودة (إنشاء أو تحديث). الأرقام تُحسب هنا لا من الواجهة.        */
 /* ------------------------------------------------------------------ */
 /** link.pmVisitId: عرض من بنود زيارة صيانة وقائية بها خلل (lib/pm-quote.ts): تُقفل الزيارة وتُربط بالعرض في المعاملة نفسها */
-export async function saveDraft(input: DocumentInput, userId?: string, link: { pmVisitId?: string; pmScheduleIds?: string[] } = {}): Promise<string> {
+export async function saveDraft(input: DocumentInput, userId?: string, link: { pmVisitId?: string; pmScheduleIds?: string[]; ticketUsageIds?: string[] } = {}): Promise<string> {
   return withTx(async (c) => {
     if (link.pmVisitId) {
       const v = (await c.query(`select status, quote_root_id from pm_visits where id = $1 for update`, [link.pmVisitId])).rows[0];
@@ -236,6 +236,11 @@ export async function saveDraft(input: DocumentInput, userId?: string, link: { p
       await upsertQuoteTracking(c, rootId, { status: qt?.status, note: qt?.note, contractRootId: visitRoot ?? qt?.contractRootId ?? undefined });
     }
     if (input.fromTicket) await c.query('update tickets set quote_root_id=$2, updated_at=now() where id=$1 and quote_root_id is distinct from $2::uuid', [input.fromTicket, rootId]);
+    // عرض من قطع غيار البلاغ (lib/parts-quote.ts): تُعلَّم في المعاملة نفسها. تغيّرت منذ قُرئت (أُلغي حجزها) => لا عرض ببنود قديمة
+    if (link.ticketUsageIds) {
+      const n = (await c.query(`update ticket_part_usages set quoted_root_id = $2 where id = any($1::uuid[]) and ticket_id = $3 and status in ('reserved', 'consumed') and quoted_root_id is null`, [link.ticketUsageIds, rootId, input.fromTicket])).rowCount;
+      if (n !== link.ticketUsageIds.length) throw new HttpError(409, 'تغيّرت قطع البلاغ أثناء إنشاء العرض. أعد المحاولة.');
+    }
     // تجديد عقد: يُسجَّل على صف أصل المسودة الجديدة (فيبقى عبر مراجعاتها)، وتُنقل إليه المصاعد المشمولة بالعقد السابق
     if (input.renewalOf && !input.id && isContract) {
       // قفل العقد السابق: طلبا تجديد متزامنان يُنشئان مسودة واحدة، والثاني يُرفض هنا

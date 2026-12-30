@@ -32,6 +32,21 @@ export function moveTicket(t: Ticket, to: TicketStatus, at: string): Ticket {
     ...t, status: to, history: { ...history, [to]: at },
     completedAt: to === "resolved" ? at : undefined,
     reopenCount: t.reopenCount + (reopened ? 1 : 0),
+    ...dispatchTimes(t, to, at, reopened),
+  };
+}
+
+/**
+ * أوقات التوزيع عند تغيير المرحلة: العمل على البلاغ استلام له، و«تمت زيارة الموقع» وصول، والرجوع إلى «مفتوح» يمحو الوصول وحده.
+ * إعادة الفتح بعد الإغلاق دورة جديدة بمهلة من أولها. وانتظار رد العميل على عرض السعر لا يُحسب من المهلة إن عاد البلاغ للعمل.
+ */
+function dispatchTimes(t: Ticket, to: TicketStatus, at: string, reopened: boolean): Pick<Ticket, "acknowledgedAt" | "arrivedAt" | "slaStartedAt"> {
+  const ack = reopened ? null : t.acknowledgedAt, arrived = reopened ? null : t.arrivedAt;
+  const waited = t.status === "awaiting_quote" && to !== "resolved" && t.history.awaiting_quote ? Math.max(0, Date.parse(at) - Date.parse(t.history.awaiting_quote)) : 0;
+  return {
+    acknowledgedAt: to === "open" ? ack : ack ?? at,
+    arrivedAt: to === "open" ? null : arrived ?? (to === "visited" ? at : null),
+    slaStartedAt: reopened ? at : waited ? new Date(Date.parse(t.slaStartedAt) + waited).toISOString() : t.slaStartedAt,
   };
 }
 
@@ -79,6 +94,11 @@ export type Ticket = {
   reopenCount: number;
   /** وقت الوصول لكل مرحلة؛ غياب مرحلة سابقة للحالية = تم تخطيها (البلاغ لم يحتج عرض سعر) */
   history: Partial<Record<TicketStatus, string>>;
+  /** التوزيع (ترحيل 012): استلام البلاغ، والوصول للموقع، وبداية احتساب المهلة، وأعلى مستوى تصعيد في دورة الفتح الحالية */
+  acknowledgedAt: string | null;
+  arrivedAt: string | null;
+  slaStartedAt: string;
+  escalation: 0 | 1 | 2 | 3;
   /** التكليف: فريق داخلي و/أو متعاون خارجي، وسبب الاستعانة بالمتعاون (إلزامي معه) */
   assignment: TicketAssignment | null;
   /** التتبع: المصعد المسجّل، والعقد (من المصعد)، وعرض السعر الصادر من البلاغ */

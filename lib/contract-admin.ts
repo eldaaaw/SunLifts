@@ -105,6 +105,7 @@ export async function purgeQuote(rootId: string, reason: string, by: string): Pr
       executionVisits: await rows(`select * from execution_visits where quote_root_id = $1`, [rootId]),
       links: {
         tickets: await rows(`select id, number from tickets where quote_root_id = $1`, [rootId]),
+        ticketParts: await rows(`select id, ticket_id from ticket_part_usages where quoted_root_id = $1`, [rootId]),
         visits: await rows(`select id from monthly_visits where quote_root_id = $1`, [rootId]),
         pmVisits: await rows(`select id from pm_visits where quote_root_id = $1`, [rootId]),
         inspections: await rows(`select id from inspections where quote_root_id = $1`, [rootId]),

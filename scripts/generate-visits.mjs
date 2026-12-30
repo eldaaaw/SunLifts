@@ -9,11 +9,15 @@ const pool = new pg.Pool({
   max: 1,
   connectionTimeoutMillis: 10000,
 });
-// تذكيرات تجديد العقود (lib/renewals.ts عبر سكربتها، في عملية مستقلة): تعذّرها لا يُلغي الزيارات ولا يوقف العامل
+// تصعيد البلاغات (lib/dispatch.ts) وتذكيرات تجديد العقود (lib/renewals.ts)، كلٌّ في عملية مستقلة: تعذّر إحداهما لا يُلغي الزيارات ولا الأخرى
 async function remind() {
-  const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./renewal-reminders.ts", import.meta.url))], { stdio: "inherit" });
-  const [code] = await once(child, "close");
-  if (code !== 0) throw new Error("Renewal reminders failed (visits were generated)");
+  const failed = [];
+  for (const script of ["ticket-escalations", "renewal-reminders"]) {
+    const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL(`./${script}.ts`, import.meta.url))], { stdio: "inherit" });
+    const [code] = await once(child, "close");
+    if (code !== 0) failed.push(script);
+  }
+  if (failed.length) throw new Error(`Failed: ${failed.join(", ")} (visits were generated)`);
 }
 // لكل مستأجر نشط في سياقه (app.tenant_id للمعاملة وحدها): الدالة ترى عقود المستأجر وحده تحت RLS
 async function run() {

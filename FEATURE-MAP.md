@@ -39,8 +39,9 @@ Conventions used below:
 | PM | Preventive maintenance schedules (monthly / quarterly / semi-annual / annual) for a contract, building or elevator, and technician execution: checklist, notes + photos on failures, customer sign-off, draft quote, PDF report and share link. `lib/pm.ts`, `lib/pm-quote.ts`, `/pm`, `/pm/visits/[id]`, `docs/preventive-maintenance.md` | 009 |
 | RN | Contract renewals and receivables aging: renewals queue on `/contracts` (90/60/30 days, ended), one reminder per stage, one-click renewal draft with optional copy of PM schedules; aging buckets, follow-up notes, CSV and customer statement PDF. `lib/renewals.ts`, `lib/pm-renewal.ts`, `lib/aging.ts`, `/finance/aging`, `docs/renewals-and-aging.md` | 010 |
 | CP | Customer / building-owner portal: staff invites and revocation from the client profile (`portal.manage`), separate `/portal` session, buildings, PM results and reports, balances and statement PDF (per-user flag), breakdown requests into `/tickets`. `lib/portal-auth.ts`, `lib/portal-admin.ts`, `lib/portal-data.ts`, `docs/customer-portal.md` | 011 |
+| DP | Ticket dispatch, spare parts and escalations: triage board with acknowledge / arrive / resolve times and per-priority SLA targets, hourly L1 / L2 / management escalations, internal dispatch log, stock ledger with reservations, draft quote lines from ticket parts. `lib/dispatch.ts`, `lib/parts.ts`, `lib/parts-quote.ts`, `/tickets/dispatch`, `/inventory`, `docs/dispatch-and-parts.md` | 012 |
 
-Test suites (19): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff, recovery, pm, renewals-aging, customer-portal.
+Test suites (20): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff, recovery, pm, renewals-aging, customer-portal, dispatch-parts.
 
 ---
 

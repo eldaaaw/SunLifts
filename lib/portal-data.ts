@@ -90,10 +90,12 @@ export async function portalStatement(me: PortalMe): Promise<ClientStatement> {
 }
 
 /* ---------------- الأعطال ---------------- */
+// الأهمية كما سُجّلت أول مرة: إعادة تقديرها عند التوزيع قرار داخلي لا يُعرض للعميل
+const REPORTED_PRIORITY = `coalesce((select x.from_value from ticket_dispatch_events x where x.ticket_id = t.id and x.kind = 'priority' order by x.created_at, x.id limit 1), t.priority) as priority`;
 /** بلاغات عميله وحده: مبنى انتقل إليه لا يحمل معه بلاغات المالك السابق */
 export async function portalTickets(me: PortalMe): Promise<PortalTicket[]> {
   return (await db.query(
-    `select t.id, t.number, t.status, t.priority, t.created_at, t.completed_at, case when t.portal_user_id is not null then t.description end as description,
+    `select t.id, t.number, t.status, ${REPORTED_PRIORITY}, t.created_at, t.completed_at, case when t.portal_user_id is not null then t.description end as description,
             e.name_or_number as elevator, ${BUILDING_DISPLAY} as building
        from tickets t join elevators e on e.id = t.elevator_id join buildings b on b.id = e.building_id
       where b.id in (select portal_building_ids($1)) and t.client_id = $2 order by (t.status = 'resolved'), t.created_at desc limit ${LIMIT}`, [me.id, me.clientId])).rows.map((r) => ({

@@ -1,7 +1,8 @@
-import { db, withTx } from "./db";
+import { db, withTx, type Queryable } from "./db";
 import { HttpError } from "./errors";
 import { moveTicket, TICKET_PRIORITIES, TICKET_STATUSES, type Ticket, type TicketPriority, type TicketReceiver, type TicketStatus } from "./tickets";
 import { elevatorContract } from "./assets";
+import type { DispatchEvent } from "./dispatch-types";
 
 /** البلاغات من قاعدة البيانات (db/migrations/019_tickets.sql). منطق المراحل نفسه في lib/tickets.ts (moveTicket) */
 
@@ -11,6 +12,7 @@ type Row = {
   assigned_team_id: string | null; team_name: string | null; assigned_contact_id: string | null; freelancer_name: string | null; freelancer_reason: string; assigned_at: Date | null;
   elevator_id: string | null; contract_root_id: string | null; contract_doc: string | null; contract_serial: string | null;
   quote_root_id: string | null; quote_doc: string | null; quote_serial: string | null;
+  acknowledged_at: Date | null; arrived_at: Date | null; sla_started_at: Date; escalation: Ticket["escalation"];
 };
 // الوثيقة الحالية لسلسلة (المعتمدة أولاً): معرّفها للرابط ورقمها
 const cur = (root: string, col: "id" | "serial_number") =>
@@ -21,7 +23,9 @@ const COLS = `id, number, client_id, client, location, description, priority,
   assigned_team_id, (select w.name from work_teams w where w.id = assigned_team_id) as team_name,
   assigned_contact_id, (select e.name from external_contacts e where e.id = assigned_contact_id) as freelancer_name, freelancer_reason, assigned_at,
   elevator_id, contract_root_id, ${cur("contract_root_id", "id")} as contract_doc, ${cur("contract_root_id", "serial_number")} as contract_serial,
-  quote_root_id, ${cur("quote_root_id", "id")} as quote_doc, ${cur("quote_root_id", "serial_number")} as quote_serial`;
+  quote_root_id, ${cur("quote_root_id", "id")} as quote_doc, ${cur("quote_root_id", "serial_number")} as quote_serial,
+  acknowledged_at, arrived_at, sla_started_at,
+  coalesce((select max(x.level) from ticket_escalations x where x.ticket_id = tickets.id and x.cycle = tickets.reopen_count), 0)::int as escalation`;
 
 const toTicket = (r: Row): Ticket => ({
   id: r.id, number: r.number, createdAt: r.created_at.toISOString(), client: r.client, location: r.location, description: r.description,
@@ -34,15 +38,26 @@ const toTicket = (r: Row): Ticket => ({
   elevatorId: r.elevator_id,
   contract: r.contract_root_id && r.contract_doc ? { rootId: r.contract_root_id, docId: r.contract_doc, serial: r.contract_serial } : null,
   quote: r.quote_root_id && r.quote_doc ? { rootId: r.quote_root_id, docId: r.quote_doc, serial: r.quote_serial } : null,
+  acknowledgedAt: r.acknowledged_at?.toISOString() ?? null, arrivedAt: r.arrived_at?.toISOString() ?? null, slaStartedAt: r.sla_started_at.toISOString(), escalation: r.escalation,
 });
+export const ticketEvent = (c: Queryable, ticketId: string, e: { kind: DispatchEvent["kind"]; from?: string; to?: string; note?: string }, by: string | null) =>
+  c.query(`insert into ticket_dispatch_events (ticket_id, kind, from_value, to_value, note, created_by) values ($1, $2, $3, $4, $5, $6)`, [ticketId, e.kind, e.from ?? "", e.to ?? "", e.note ?? "", by]);
+/** يقفل البلاغ داخل المعاملة ويعيده */
+export async function lockTicket(c: Queryable, id: string): Promise<Ticket> {
+  const r = isUuid(id) ? (await c.query<Row>(`select ${COLS} from tickets where id = $1 for update`, [id])).rows[0] : null;
+  if (!r) throw new HttpError(404, "البلاغ غير موجود (ربما حُذف)");
+  return toTicket(r);
+}
+export const readTicket = async (c: Queryable, id: string): Promise<Ticket> => toTicket((await c.query<Row>(`select ${COLS} from tickets where id = $1`, [id])).rows[0]);
 const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
 /** كل البلاغات، الأحدث أولاً (اللوحة تؤرشف المكتمل منذ 72 ساعة بنفسها) */
 export async function listTickets(): Promise<Ticket[]> {
   return (await db.query<Row>(`select ${COLS} from tickets order by created_at desc`)).rows.map(toTicket);
 }
-export async function openTickets(): Promise<Ticket[]> {
-  return (await db.query<Row>(`select ${COLS} from tickets where status <> 'resolved' order by created_at desc`)).rows.map(toTicket);
+/** غير المغلقة. lock: تُقفل حتى نهاية المعاملة (مهمة التصعيد: لا تصعيد لبلاغ يُستلم في اللحظة نفسها) */
+export async function openTickets(c: Queryable = db, lock = false): Promise<Ticket[]> {
+  return (await c.query<Row>(`select ${COLS} from tickets where status <> 'resolved' order by ${lock ? "id for update" : "created_at desc"}`)).rows.map(toTicket);
 }
 /** بلاغات عميل (لصفحة العقد): بمعرّفه إن رُبط، وإلا باسمه كما كُتب */
 export async function clientTickets(clientId: string, name: string): Promise<Ticket[]> {
@@ -113,20 +128,22 @@ export async function createTicket(input: TicketInput, by: string): Promise<Tick
 }
 
 /** نقل إلى مرحلة بقواعد moveTicket نفسها التي تستعملها الواجهة (تسجيل وقتها، ومحو ما بعدها، وإعادة الفتح) */
-export async function setTicketStatus(id: string, to: TicketStatus): Promise<Ticket> {
+export async function setTicketStatus(id: string, to: TicketStatus, by: string | null = null): Promise<Ticket> {
   if (!TICKET_STATUSES.includes(to)) throw new HttpError(400, "المرحلة غير صالحة");
   if (!isUuid(id)) throw new HttpError(404, "البلاغ غير موجود");
-  return withTx(async (c) => {
-    const cur = (await c.query<Row>(`select ${COLS} from tickets where id = $1 for update`, [id])).rows[0];
-    if (!cur) throw new HttpError(404, "البلاغ غير موجود (ربما حُذف)");
-    const t = toTicket(cur);
-    if (t.status === to) return t;
-    const next = moveTicket(t, to, new Date().toISOString());
-    const r = await c.query<Row>(
-      `update tickets set status = $2, history = $3::jsonb, completed_at = $4, reopen_count = $5, updated_at = now() where id = $1 returning ${COLS}`,
-      [id, next.status, JSON.stringify(next.history), next.completedAt ?? null, next.reopenCount]);
-    return toTicket(r.rows[0]);
-  });
+  return withTx((c) => moveLocked(c, id, to, by));
+}
+/** النقل داخل معاملة قائمة، ويُسجَّل في سجل التوزيع. لا إغلاق وعليه قطع محجوزة: تُصرف أو يُلغى حجزها أولاً فيبقى المخزون صحيحاً */
+export async function moveLocked(c: Queryable, id: string, to: TicketStatus, by: string | null): Promise<Ticket> {
+  const t = await lockTicket(c, id);
+  if (t.status === to) return t;
+  if (to === "resolved" && (await c.query(`select 1 from ticket_part_usages where ticket_id = $1 and status = 'reserved' limit 1`, [id])).rowCount)
+    throw new HttpError(409, "على البلاغ قطع غيار محجوزة. سجّل صرفها أو ألغِ حجزها ثم أغلقه.");
+  const at = new Date().toISOString(), next = moveTicket(t, to, at);
+  await c.query(`update tickets set status = $2, history = $3::jsonb, completed_at = $4, reopen_count = $5, acknowledged_at = $6, arrived_at = $7, sla_started_at = $8, updated_at = now() where id = $1`,
+    [id, next.status, JSON.stringify(next.history), next.completedAt ?? null, next.reopenCount, next.acknowledgedAt, next.arrivedAt, next.slaStartedAt]);
+  await ticketEvent(c, id, next.arrivedAt === at ? { kind: "arrived", from: t.status, to } : { kind: "status", from: t.status, to }, by);
+  return readTicket(c, id);
 }
 
 /**
@@ -143,12 +160,16 @@ export async function assignTicket(id: string, a: { teamId?: string | null; free
   if (teamId && (!isUuid(teamId) || !(await db.query(`select 1 from work_teams where id = $1`, [teamId])).rows[0])) throw new HttpError(400, "الفريق غير موجود (ربما حُذف)");
   if (freelancerId && (!isUuid(freelancerId) || !(await db.query(`select 1 from external_contacts where id = $1 and kind = 'freelancer'`, [freelancerId])).rows[0]))
     throw new HttpError(400, "المتعاون غير موجود (ربما حُذف أو صار مورداً)");
-  const r = await db.query<Row>(
-    `update tickets set assigned_team_id = $2, assigned_contact_id = $3, freelancer_reason = $4,
-            assigned_at = case when $5 then null else now() end, assigned_by = case when $5 then null else $6::uuid end, updated_at = now()
-      where id = $1 returning ${COLS}`, [id, teamId, freelancerId, reason, !!a.clear, by]);
-  if (!r.rows[0]) throw new HttpError(404, "البلاغ غير موجود (ربما حُذف)");
-  return toTicket(r.rows[0]);
+  return withTx(async (c) => {
+    await lockTicket(c, id);
+    const r = await c.query<Row>(
+      `update tickets set assigned_team_id = $2, assigned_contact_id = $3, freelancer_reason = $4,
+              assigned_at = case when $5 then null else now() end, assigned_by = case when $5 then null else $6::uuid end, updated_at = now()
+        where id = $1 returning ${COLS}`, [id, teamId, freelancerId, reason, !!a.clear, by]);
+    const t = toTicket(r.rows[0]);
+    await ticketEvent(c, id, a.clear ? { kind: "unassigned" } : { kind: "assigned", to: [t.assignment?.teamName, t.assignment?.freelancerName].filter(Boolean).join(" + "), note: reason }, by);
+    return t;
+  });
 }
 
 /** خيارات التكليف: الفرق والمتعاونون */

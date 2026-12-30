@@ -44,6 +44,8 @@ const GROUPS: { key: string; label: string; items: NavEntry[] }[] = [
     { key: "pm", href: "/pm", label: "الصيانة الوقائية", shortLabel: "الوقائية", perms: ["visits.view"] },
     { key: "executions", href: "/executions", label: "التنفيذ", shortLabel: "التنفيذ", perms: ["quotes.view"] },
     { key: "tickets", href: "/tickets", label: "البلاغات", shortLabel: "البلاغات", perms: ["tickets.view"] },
+    { key: "dispatch", href: "/tickets/dispatch", label: "توزيع البلاغات", shortLabel: "التوزيع", perms: ["tickets.view"] },
+    { key: "inventory", href: "/inventory", label: "قطع الغيار", shortLabel: "القطع", perms: ["inventory.view"] },
     { key: "inspections", href: "/inspections", label: "معاينات المواقع", shortLabel: "المعاينات", perms: ["inspections.view"] },
     { key: "tasks", href: "/tasks", label: "المهام", shortLabel: "المهام", perms: ["tasks.view"] },
     { key: "civil-defense", href: "/civil-defense", label: "المساندة", shortLabel: "المساندة", perms: ["contracts.view"] },

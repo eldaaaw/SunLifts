@@ -3,7 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Archive, CalendarCheck, CalendarClock, Check, ChevronLeft, FileText, Handshake, Loader2, MapPin, Phone, ReceiptText, Trash2, UserRound, UsersRound } from "lucide-react";
+import { Archive, CalendarCheck, CalendarClock, Check, ChevronLeft, FileText, Handshake, Loader2, MapPin, Phone, ReceiptText, Siren, Trash2, UserRound, UsersRound } from "lucide-react";
 import { toast } from "sonner";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger, Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ChoiceSelect } from "@/components/ui/choice-select";
@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { fmtDateTime } from "@/components/archive-ui";
 import { NewReportDialog, type NewReport } from "@/components/new-report-dialog";
+import { EscalationBadge, SlaBadge, TicketOpsSections } from "@/components/ticket-ops";
 import {
   PRIORITY_HINT, PRIORITY_LABEL, TICKET_ACTIONS, TICKET_COLUMNS, TICKET_LABEL, TICKET_STATUSES, isArchived, moveTicket, reopenLabel, stepState,
   type AssignOption, type StepState, type Ticket, type TicketClient, type TicketColumnKey, type TicketPriority, type TicketReceiver, type TicketStatus,
@@ -40,10 +41,10 @@ function ReopenBadge({ count, className = "" }: { count: number; className?: str
 
 // ساعة بالدقيقة: تُؤرشف البلاغات المكتملة تلقائياً لحظة مرور 72 ساعة دون إعادة تحميل
 const MINUTE = 60_000;
-const subscribeClock = (tick: () => void) => { const id = setInterval(tick, MINUTE); return () => clearInterval(id); };
-const minuteNow = () => Math.floor(Date.now() / MINUTE) * MINUTE;
+export const subscribeClock = (tick: () => void) => { const id = setInterval(tick, MINUTE); return () => clearInterval(id); };
+export const minuteNow = () => Math.floor(Date.now() / MINUTE) * MINUTE;
 
-function PriorityLabel({ priority, withHint = false }: { priority: TicketPriority; withHint?: boolean }) {
+export function PriorityLabel({ priority, withHint = false }: { priority: TicketPriority; withHint?: boolean }) {
   return (
     <span className={`inline-flex items-center gap-1.5 font-medium ${PRIORITY_TEXT[priority]}`}>
       <span aria-hidden="true" className={`size-2 rounded-full ${PRIORITY_DOT[priority]}`} />
@@ -75,8 +76,8 @@ async function api<T>(url: string, method: string, body?: unknown): Promise<T> {
 }
 const errText = (x: unknown, fallback: string) => (x instanceof Error ? x.message : fallback);
 
-export function TicketsBoard({ initial, openId, canQuote, canDelete, clients, receivers, meId, serverNow, assign }: {
-  initial: Ticket[]; canQuote: boolean; canDelete: boolean; clients: TicketClient[]; serverNow: number;
+export function TicketsBoard({ initial, openId, canQuote, canDelete, canDispatch, clients, receivers, meId, serverNow, assign }: {
+  initial: Ticket[]; canQuote: boolean; /** تغيير الأهمية والتصعيد اليدوي */ canDispatch: boolean; canDelete: boolean; clients: TicketClient[]; serverNow: number;
   /** مستلمو البلاغات المؤهّلون، والمستخدم الحالي (المستلم الافتراضي) */
   receivers: TicketReceiver[]; meId: string;
   /** بلاغ يُفتح فور الدخول (من بطاقة الملخص: /tickets?ticket=) */
@@ -157,7 +158,7 @@ export function TicketsBoard({ initial, openId, canQuote, canDelete, clients, re
   // نافذة البلاغ تُركَّب داخل الأرشيف إن فُتحت منه (نافذة فوق نافذة)، فيعود إليه المستخدم عند إغلاقها
   const details = (
     <Sheet open={selected !== null} onOpenChange={(open) => { if (!open) { setSelectedId(null); if (openId) router.replace("/tickets", { scroll: false }); } }}>
-      {selected && <TicketSheet ticket={selected} canQuote={canQuote} onAdvance={(to) => void advance(selected.id, to)} onDelete={canDelete ? () => remove(selected.id) : undefined}
+      {selected && <TicketSheet key={selected.id} ticket={selected} canQuote={canQuote} canDispatch={canDispatch} now={now} onSaved={(t) => setTickets((rows) => rows.map((x) => (x.id === t.id ? t : x)))} onAdvance={(to) => void advance(selected.id, to)} onDelete={canDelete ? () => remove(selected.id) : undefined}
         assign={assign} onAssign={(body) => assignTo(selected.id, body)} />}
     </Sheet>
   );
@@ -176,6 +177,7 @@ export function TicketsBoard({ initial, openId, canQuote, canDelete, clients, re
             </SheetTrigger>
             <ArchiveSheet tickets={archived} onOpen={setSelectedId}>{archiveOpen && details}</ArchiveSheet>
           </Sheet>
+          <Button asChild variant="secondary" className="rounded-full bg-[#767680]/12 px-3 font-semibold text-primary sm:px-4"><Link href="/tickets/dispatch" aria-label="توزيع البلاغات"><Siren data-icon="inline-start" /><span className="hidden sm:inline">التوزيع</span></Link></Button>
           <NewReportDialog clients={clients} receivers={receivers} meId={meId} onCreate={create} />
         </div>
       </header>
@@ -315,6 +317,7 @@ function TicketCard({ ticket: t, onOpen, dragging = false, onDragStart, onDragEn
         {list && stage && <span className="mt-1 shrink-0 rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground">{stage}</span>}
       </p>
       <ReopenBadge count={t.reopenCount} className="mt-1.5 self-start" />
+      {t.status !== "resolved" && t.escalation > 0 && <span className="mt-1.5 self-start"><EscalationBadge level={t.escalation} /></span>}
       <p className={`${list ? "" : "mt-1 "}flex items-start gap-1 text-sm text-muted-foreground`}>
         <MapPin aria-hidden="true" className="mt-1 size-3.5 shrink-0" />
         <span className="line-clamp-1">{t.location}</span>
@@ -337,8 +340,8 @@ function TicketCard({ ticket: t, onOpen, dragging = false, onDragStart, onDragEn
   );
 }
 
-function TicketSheet({ ticket: t, canQuote, onAdvance, onDelete, assign, onAssign }: {
-  ticket: Ticket; canQuote: boolean; onAdvance: (to: TicketStatus) => void; onDelete?: () => Promise<void>;
+function TicketSheet({ ticket: t, canQuote, canDispatch, now, onSaved, onAdvance, onDelete, assign, onAssign }: {
+  ticket: Ticket; canQuote: boolean; canDispatch: boolean; now: number; onSaved: (t: Ticket) => void; onAdvance: (to: TicketStatus) => void; onDelete?: () => Promise<void>;
   assign?: AssignOptions; onAssign: (body: { teamId: string | null; freelancerId: string | null; reason: string } | { clear: true }) => Promise<void>;
 }) {
   const actions = TICKET_ACTIONS[t.status];
@@ -355,6 +358,8 @@ function TicketSheet({ ticket: t, canQuote, onAdvance, onDelete, assign, onAssig
         </SheetDescription>
         <div className="mt-3 flex flex-wrap items-center gap-2" aria-live="polite">
           <TicketStatusBadge status={t.status} />
+          <SlaBadge ticket={t} now={now} />
+          <EscalationBadge level={t.status === "resolved" ? 0 : t.escalation} />
           <ReopenBadge count={t.reopenCount} />
         </div>
       </SheetHeader>
@@ -439,6 +444,8 @@ function TicketSheet({ ticket: t, canQuote, onAdvance, onDelete, assign, onAssig
           </section>
         )}
         {assign && assigning && <AssignDialog ticket={t} options={assign} onClose={() => setAssigning(false)} onSave={onAssign} />}
+
+ <TicketOpsSections ticket={t} canDispatch={canDispatch} canQuote={canQuote} onSaved={onSaved} />
 
         <section aria-labelledby="ticket-timeline" className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-black/5">
           <h3 id="ticket-timeline" className="mb-4 text-xs font-medium text-muted-foreground">مسار البلاغ</h3>

@@ -14,6 +14,8 @@ Next.js 15 (App Router) + Tailwind + shadcn/ui + PostgreSQL + Puppeteer.
 
 بوابة العملاء وملاك المباني في `/portal` (الدعوات من ملف العميل). راجع [بوابة العملاء](docs/customer-portal.md).
 
+توزيع البلاغات ومُهلها وتصعيدها في `/tickets/dispatch`، ومخزون قطع الغيار في `/inventory`. راجع [التوزيع وقطع الغيار](docs/dispatch-and-parts.md).
+
 | | عقد الصيانة | عرض السعر |
 |---|---|---|
 | المأخوذ | النص والترقيم وترتيب الصفحات | الفكرة والقالب فقط |
