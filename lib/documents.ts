@@ -14,6 +14,8 @@ type Q = Queryable; // يقبل db أو client داخل معاملة
 
 export { HttpError } from "./errors";
 import { HttpError } from "./errors";
+import { LIVE_RENEWAL } from "./renewals";
+import { copySchedulesToRenewal } from "./pm-renewal";
 import { upsertCommission } from "./agents";
 import { getTracking, upsertTracking } from "./tracking";
 import { getQuoteTracking, upsertQuoteTracking } from "./quote-tracking";
@@ -111,7 +113,7 @@ export async function loadDocument(id: string, q: Q = db): Promise<DocumentData 
 /* حفظ مسودة (إنشاء أو تحديث). الأرقام تُحسب هنا لا من الواجهة.        */
 /* ------------------------------------------------------------------ */
 /** link.pmVisitId: عرض من بنود زيارة صيانة وقائية بها خلل (lib/pm-quote.ts): تُقفل الزيارة وتُربط بالعرض في المعاملة نفسها */
-export async function saveDraft(input: DocumentInput, userId?: string, link: { pmVisitId?: string } = {}): Promise<string> {
+export async function saveDraft(input: DocumentInput, userId?: string, link: { pmVisitId?: string; pmScheduleIds?: string[] } = {}): Promise<string> {
   return withTx(async (c) => {
     if (link.pmVisitId) {
       const v = (await c.query(`select status, quote_root_id from pm_visits where id = $1 for update`, [link.pmVisitId])).rows[0];
@@ -236,10 +238,21 @@ export async function saveDraft(input: DocumentInput, userId?: string, link: { p
     if (input.fromTicket) await c.query('update tickets set quote_root_id=$2, updated_at=now() where id=$1 and quote_root_id is distinct from $2::uuid', [input.fromTicket, rootId]);
     // تجديد عقد: يُسجَّل على صف أصل المسودة الجديدة (فيبقى عبر مراجعاتها)، وتُنقل إليه المصاعد المشمولة بالعقد السابق
     if (input.renewalOf && !input.id && isContract) {
-      const prev = (await c.query(`select 1 from documents where id = $1 and doc_type = 'contract' and root_id = id`, [input.renewalOf])).rows[0];
+      // قفل العقد السابق: طلبا تجديد متزامنان يُنشئان مسودة واحدة، والثاني يُرفض هنا
+      const prev = (await c.query(`select contract_end_on(meta, issue_date) as end_on from documents where id = $1 and doc_type = 'contract' and root_id = id for update`, [input.renewalOf])).rows[0];
       if (!prev) throw new HttpError(400, 'العقد المراد تجديده غير موجود');
+      if ((await c.query(LIVE_RENEWAL("$1::uuid"), [input.renewalOf])).rowCount) throw new HttpError(409, 'لهذا العقد تجديد قائم. افتحه بدل إنشاء آخر.');
       await c.query(`update documents set renewal_of_contract_id = $2 where id = $1`, [rootId, input.renewalOf]);
       await c.query(`insert into contract_elevators_link (contract_root_id, elevator_id) select $1, elevator_id from contract_elevators_link where contract_root_id = $2 on conflict do nothing`, [rootId, input.renewalOf]);
+      await c.query(`insert into contract_locations (contract_root_id, map_url, updated_by) select $1, map_url, updated_by from contract_locations where contract_root_id = $2 on conflict do nothing`, [rootId, input.renewalOf]);
+      const end = (await c.query(`select contract_end_on(meta, issue_date) as end_on from documents where root_id = $1 and status = 'confirmed' order by revision desc limit 1`, [input.renewalOf])).rows[0]?.end_on ?? prev.end_on;
+      const event = (kind: string, note = "") => c.query(`insert into contract_renewal_events (contract_root_id, end_date, kind, renewal_root_id, note, created_by) values ($1, $2, $3, $4, $5, $6)`,
+        [input.renewalOf, end, kind, rootId, note, userId ?? null]);
+      await event("draft_created");
+      if (link.pmScheduleIds?.length) {
+        const n = await copySchedulesToRenewal(c, input.renewalOf, rootId, link.pmScheduleIds, userId);
+        await event("pm_rebound", `نُقلت جداول الصيانة الوقائية: ${n}`);
+      }
     }
     if (link.pmVisitId) await c.query(`update pm_visits set quote_root_id = $2, updated_at = now() where id = $1`, [link.pmVisitId, rootId]);
     if (input.fromVisit) {
@@ -344,17 +357,17 @@ export async function deleteDraft(id: string): Promise<{ docType: "contract" | "
 /* ------------------------------------------------------------------ */
 /* تجديد عقد: مسودة عقد جديد للموقع نفسه، مدته تبدأ بعد نهاية السابق.    */
 /*  - تُنسخ المواصفات والسعر والبنود والعميل والموقع والمندوب والمصاعد.   */
-/*  - عقد واحد يجدّد كل عقد: إن جُدِّد من قبل يُعاد عقد التجديد نفسه.     */
+/*  - تجديد قائم واحد لكل عقد: إن وُجد يُعاد نفسه (الملغى لا يُحسب).      */
+/*  - pmScheduleIds: جداول الصيانة الوقائية التي تُنسخ للعقد الجديد.       */
 /* ------------------------------------------------------------------ */
-export async function renewContract(id: string, userId?: string): Promise<{ id: string; existing: boolean }> {
+export async function renewContract(id: string, userId?: string, opts: { pmScheduleIds?: string[] } = {}): Promise<{ id: string; existing: boolean }> {
   const src = await loadDocument(id);
   if (!src || src.docType !== "contract") throw new HttpError(404, "العقد غير موجود");
   if (src.status !== "confirmed") throw new HttpError(409, "يُجدَّد العقد المعتمد فقط (افتح النسخة الحالية)");
   const rootId = (await db.query(`select root_id from documents where id = $1`, [id])).rows[0].root_id as string;
-  const prior = (await db.query(
-    `select (select x.id from documents x where x.root_id = r.id order by (x.status = 'confirmed') desc, x.revision desc limit 1) as id
-       from documents r where r.renewal_of_contract_id = $1 and r.id = r.root_id limit 1`, [rootId])).rows[0];
-  if (prior?.id) return { id: prior.id, existing: true };
+  const live = async () => (await db.query(LIVE_RENEWAL("$1::uuid"), [rootId])).rows[0]?.doc_id as string | undefined;
+  const prior = await live();
+  if (prior) return { id: prior, existing: true };
   const today = todayRiyadh();
   const meta = structuredClone(src.meta ?? {}) as DocumentInput["meta"];
   const end = meta.endDate && /^\d{4}-\d{2}-\d{2}$/.test(meta.endDate) ? meta.endDate : today;
@@ -371,7 +384,13 @@ export async function renewContract(id: string, userId?: string): Promise<{ id: 
     tracking: { state: "active", paymentNote: "", periodicVisits: src.tracking?.periodicVisits ?? true },
     renewalOf: rootId,
   };
-  return { id: await saveDraft(input, userId), existing: false };
+  try { return { id: await saveDraft(input, userId, { pmScheduleIds: opts.pmScheduleIds }), existing: false }; }
+  catch (e) {
+    // سبقنا طلب متزامن: نفتح مسودته
+    const other = e instanceof HttpError && e.status === 409 ? await live() : undefined;
+    if (other) return { id: other, existing: true };
+    throw e;
+  }
 }
 
 /** سلسلة التجديد: العقد الذي جدّده هذا العقد، والعقد الذي جُدِّد به (النسخة الحالية لكل منهما) */
@@ -379,7 +398,7 @@ export async function renewalLinks(rootId: string): Promise<{ renews: { docId: s
   const cur = (root: string) => `(select x.id from documents x where x.root_id = ${root} order by (x.status = 'confirmed') desc, x.revision desc limit 1)`;
   const { rows } = await db.query(
     `select (select ${cur("r.renewal_of_contract_id")} from documents r where r.id = $1) as renews_doc,
-            (select r2.id from documents r2 where r2.renewal_of_contract_id = $1 and r2.id = r2.root_id limit 1) as renewed_root`, [rootId]);
+            (select lr.id from (${LIVE_RENEWAL("$1::uuid")}) lr) as renewed_root`, [rootId]);
   const r = rows[0];
   const doc = async (docId: string | null) => docId ? (await db.query(`select id, serial_number, status from documents where id = $1`, [docId])).rows[0] : null;
   const a = await doc(r?.renews_doc ?? null);

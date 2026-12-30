@@ -105,6 +105,11 @@ export async function renderAccountStatementPdf(id: string, qs: string): Promise
   return printUrl(`${baseUrl()}/print/accounts/${id}?${qs ? `${qs}&` : ""}t=${sig}`);
 }
 
+/** كشف حساب عميل: البنود المفتوحة وأعمارها */
+export async function renderClientStatementPdf(clientId: string): Promise<Buffer> {
+  return printUrl(`${baseUrl()}/print/statement/${clientId}?t=${signPrintToken(`statement:${clientId}`, "full", "statement")}`);
+}
+
 async function printUrl(url: string): Promise<Buffer> {
 
   const page = await (await getBrowser()).newPage();

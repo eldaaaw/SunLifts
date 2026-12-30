@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AppShell } from "@/components/app-shell";
 import { DocList } from "@/components/doc-list";
+import { RenewalsQueue, type RenewalFilter } from "@/components/renewals-queue";
+import { renewalQueue } from "@/lib/renewals";
+import { RENEWAL_STAGES } from "@/lib/renewal-types";
 import { pageGuard } from "@/lib/auth";
 import { can } from "@/lib/permissions";
 import { ELEVATOR_REVIEW_LABEL, openElevatorReviews } from "@/lib/assets";
@@ -14,8 +17,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const me = await pageGuard("contracts.view");
   // ما لم يُحسم تلقائياً عند توحيد مصاعد العقود (ترحيل 059): لمن يعدّل العقود فيختار المصاعد بالعدد الصحيح
   const reviews = can(me, "contracts.edit") ? (await openElevatorReviews()).filter((r) => r.kind !== "visit_history_positional") : [];
+  const sp = await searchParams;
+  const renewals = await renewalQueue();
+  const filter = (["all", "declined", ...RENEWAL_STAGES] as RenewalFilter[]).find((x) => x === sp.renewals) ?? null;
   return (
     <AppShell active="contracts">
+      {(renewals.some((r) => !r.declined) || filter) && <RenewalsQueue rows={renewals} filter={filter} canCreate={can(me, "contracts.create")} canEdit={can(me, "contracts.edit")} />}
       {reviews.length > 0 && (
         <section aria-labelledby="er-h" className="mx-auto mb-4 max-w-[1200px] rounded-2xl bg-amber-50 p-5 ring-1 ring-amber-200">
           <h2 id="er-h" className="text-base font-bold text-amber-900">عقود تحتاج اختيار مصاعدها ({reviews.length})</h2>
@@ -32,7 +39,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
           </ul>
         </section>
       )}
-      <DocList type="contract" searchParams={await searchParams} />
+      <DocList type="contract" searchParams={sp} />
     </AppShell>
   );
 }

@@ -37,5 +37,16 @@ export function notifier(): Notifier | null {
 }
 export const messagingAvailable = () => notifier() !== null;
 
+/** يرسل نصاً واحداً لعدة أرقام: كل رقم مرة واحدة، وتعذّر رقم لا يوقف غيره. منع تكرار الحدث نفسه على المستدعي (يحجزه قبل الإرسال) */
+export async function sendSmsToAll(phones: readonly string[], text: string): Promise<{ sent: number; failed: number }> {
+  const n = notifier(), out = { sent: 0, failed: 0 };
+  if (!n) return out;
+  for (const to of new Set(phones.map((p) => p.trim()).filter(Boolean))) {
+    try { await n.sendSms({ to, text }); out.sent++; }
+    catch (e) { out.failed++; console.error(`[notify] sms to ${mask(to)} failed:`, (e as Error).message); }
+  }
+  return out;
+}
+
 /** رسائل مشغّل log الأخيرة (التطوير والاختبارات فقط) */
 export const devOutbox = (): readonly (SmsMessage & { at: number })[] => outbox;

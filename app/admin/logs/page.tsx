@@ -23,6 +23,8 @@ const ACTION: Record<string, string> = {
   "civil-defense.create": "جدولة مساندة", "civil-defense.update": "تعديل مساندة", "civil-defense.delete": "حذف مساندة",
   "civil-defense.proof": "رفع إثبات مساندة", "civil-defense.proof-delete": "حذف إثبات مساندة",
   "task.create": "إضافة مهمة", "task.update": "تعديل مهمة", "task.done": "إنجاز مهمة", "task.reopen": "إعادة فتح مهمة", "task.delete": "حذف مهمة",
+  "contract.renewal.note": "ملاحظة على تجديد عقد", "contract.renewal.decline": "تسجيل أن العقد لن يُجدَّد", "contract.renewal.reopen": "إعادة عقد إلى قائمة التجديد",
+  "receivable.followup": "متابعة تحصيل", "finance.aging.export": "تصدير أعمار الذمم", "finance.statement.pdf": "تحميل كشف حساب عميل",
   "pm.schedule.create": "إضافة جدول صيانة وقائية", "pm.schedule.update": "تعديل جدول صيانة وقائية", "pm.schedule.pause": "إيقاف جدول صيانة وقائية", "pm.schedule.resume": "استئناف جدول صيانة وقائية", "pm.schedule.delete": "حذف جدول صيانة وقائية",
   "pm.visit.start": "بدء زيارة صيانة وقائية", "pm.visit.reschedule": "تغيير موعد زيارة صيانة وقائية", "pm.visit.assign": "تكليف زيارة صيانة وقائية", "pm.visit.complete": "إنهاء زيارة صيانة وقائية",
   "pm.visit.quote": "عرض سعر من زيارة صيانة وقائية", "pm.visit.pdf": "تحميل تقرير صيانة وقائية", "pm.visit.share": "مشاركة تقرير صيانة وقائية",

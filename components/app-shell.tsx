@@ -34,6 +34,7 @@ const GROUPS: { key: string; label: string; items: NavEntry[] }[] = [
   // المالية: المطالبات والتحصيلات (لمن يدير السداد)، والفواتير الضريبية للمشتريات والمصروفات، والرواتب
   { key: "finance", label: "المالية", items: [
     { key: "finance", href: "/finance", label: "المطالبات المالية", shortLabel: "المطالبات", perms: ["payments.manage"] },
+    { key: "aging", href: "/finance/aging", label: "أعمار الذمم", shortLabel: "الأعمار", perms: ["payments.manage"] },
     { key: "tax-invoices", href: "/finance/tax-invoices", label: "الفواتير الضريبية", shortLabel: "الفواتير", perms: ["purchases.view"] },
     { key: "payroll", href: "/finance/payroll", label: "الرواتب", shortLabel: "الرواتب", perms: ["payroll.view"] },
     { key: "accounts", href: "/finance/accounts", label: "الحسابات والعهد", shortLabel: "الحسابات", perms: ["accounts.view"] },

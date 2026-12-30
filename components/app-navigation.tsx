@@ -3,12 +3,12 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BadgeDollarSign, CalendarCheck, CalendarDays, ChevronDown, ClipboardCheck, Clock, Contact, FileSpreadsheet, FileText, HandCoins, Handshake, HardHat, Landmark, Layers, LayoutDashboard, Library, ListChecks, MonitorPlay, MoreHorizontal, ReceiptText, Settings, Shield, Users, Wallet, WalletCards, Wrench } from "lucide-react";
+import { BadgeDollarSign, CalendarCheck, CalendarDays, ChevronDown, ClipboardCheck, Clock, Contact, FileSpreadsheet, FileText, HandCoins, Handshake, HardHat, Hourglass, Landmark, Layers, LayoutDashboard, Library, ListChecks, MonitorPlay, MoreHorizontal, ReceiptText, Settings, Shield, Users, Wallet, WalletCards, Wrench } from "lucide-react";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { AccountActions } from "./account-actions";
 
-const icons = { dashboard: LayoutDashboard, inspections: ClipboardCheck, contracts: FileText, visits: CalendarDays, pm: CalendarCheck, tickets: Wrench, executions: HardHat, tasks: ListChecks, quotes: ReceiptText, agents: WalletCards, finance: Landmark, "tax-invoices": FileSpreadsheet, payroll: BadgeDollarSign, accounts: HandCoins, clients: Users, catalog: Library, installations: Layers, "civil-defense": Shield, team: Contact, external: Handshake, "my-salary": Wallet, "team-overtime": Clock, tv: MonitorPlay, admin: Settings };
+const icons = { dashboard: LayoutDashboard, inspections: ClipboardCheck, contracts: FileText, visits: CalendarDays, pm: CalendarCheck, tickets: Wrench, executions: HardHat, tasks: ListChecks, quotes: ReceiptText, agents: WalletCards, finance: Landmark, aging: Hourglass, "tax-invoices": FileSpreadsheet, payroll: BadgeDollarSign, accounts: HandCoins, clients: Users, catalog: Library, installations: Layers, "civil-defense": Shield, team: Contact, external: Handshake, "my-salary": Wallet, "team-overtime": Clock, tv: MonitorPlay, admin: Settings };
 export type NavigationKey = keyof typeof icons;
 /** newTab: يُفتح في لسان جديد (شاشة التلفاز تعمل وحدها بلا جلسة) */
 export type NavigationItem = { key: NavigationKey; href: string; label: string; shortLabel: string; newTab?: boolean };

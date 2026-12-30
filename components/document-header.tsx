@@ -13,6 +13,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { fieldClassName } from "@/components/ui/field";
 import { CancelContractDialog, DeleteContractDialog } from "@/components/contract-actions";
+import { useRenewContract } from "@/components/renew-contract";
 import { ShareStatus, useShare } from "@/components/share-buttons";
 
 type Status = "draft" | "confirmed" | "superseded";
@@ -44,6 +45,7 @@ export function DocumentHeader({ id, rootId, docType, status, serial, internalNa
 }) {
   const router = useRouter();
   const share = useShare();
+  const renew = useRenewContract();
   const [dialog, setDialog] = useState<"revise" | "draft" | "cancel" | "delete" | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -65,8 +67,6 @@ export function DocumentHeader({ id, rootId, docType, status, serial, internalNa
   const revise = () => post(`/api/documents/${id}/revise`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ note }) }, (j) => router.push(`/documents/${j.id}/edit`));
   /** نسخ كوثيقة جديدة لمبنى أو عميل آخر دون إعادة إدخال المواصفات والبنود */
   const duplicate = () => post(`/api/documents/${id}/duplicate`, { method: "POST" }, (j) => router.push(`/documents/${j.id}/edit`));
-  /** تجديد العقد المعتمد: مسودة عقد جديد مدته بعد نهاية هذا العقد (أو عقد التجديد القائم) */
-  const renew = () => post(`/api/documents/${id}/renew`, { method: "POST" }, (j) => router.push(`/documents/${j.id}${(j as { existing?: boolean }).existing ? "" : "/edit"}`));
   const deleteDraft = () => post(`/api/documents/${id}`, { method: "DELETE" }, (j) => router.push(j.parentId ? `/documents/${j.parentId}` : j.docType === "quote" ? "/quotes" : "/contracts"));
 
   const primary = status === "confirmed" && canExport
@@ -109,7 +109,7 @@ export function DocumentHeader({ id, rootId, docType, status, serial, internalNa
                       : <DropdownMenuItem onSelect={() => { setNote(""); setDialog("revise"); }}>{hero ? <PencilLine /> : <FilePen />}{hero ? "تعديل" : "إنشاء نسخة قابلة للتعديل"}</DropdownMenuItem>)}
                     {canCreate && isContract && status === "confirmed" && (renewedDocId
                       ? <DropdownMenuItem asChild><a href={`/documents/${renewedDocId}`}><RefreshCw />فتح عقد التجديد</a></DropdownMenuItem>
-                      : <DropdownMenuItem disabled={busy} onSelect={() => void renew()}><RefreshCw />تجديد العقد</DropdownMenuItem>)}
+                      : <DropdownMenuItem disabled={busy || renew.busy !== null} onSelect={() => void renew.start(id)}><RefreshCw />تجديد العقد</DropdownMenuItem>)}
                     {canCreate && <DropdownMenuItem onSelect={() => void duplicate()}><Copy />{isContract ? "نسخ كعقد جديد" : "نسخ كعرض سعر جديد"}</DropdownMenuItem>}
                   </DropdownMenuGroup>
                 </>
@@ -180,6 +180,7 @@ export function DocumentHeader({ id, rootId, docType, status, serial, internalNa
       {err && !dialog && <p role="alert" className="text-sm text-red-700">{err}</p>}
       {status === "superseded" && <p className="text-sm text-muted-foreground">هذه نسخة قديمة محفوظة في الأرشيف، ويمكن تحميلها كما هي.</p>}
 
+      {renew.dialog}
       <Dialog open={dialog === "revise"} onOpenChange={(o) => { if (!busy) setDialog(o ? "revise" : null); }}>
         <DialogContent dir="rtl" className="rounded-3xl sm:max-w-md">
           <DialogHeader>

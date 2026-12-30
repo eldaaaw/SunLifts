@@ -37,8 +37,9 @@ Conventions used below:
 | 4B.4 | First-run onboarding for company admins: `/onboarding` checklist (company details, bank, logo, staff, share the `/login?c=<code>` link) computed from existing data (`identityGaps`, `bankGaps`, `brandStatus`, active users); dismissible progress card on the dashboard; signup lands on `/onboarding` | — |
 | 4B.5 | Recovery: `lib/notify.ts` (`NOTIFY_DRIVER`; dev-only `log` driver, refused in production; no driver = no recovery), `verification_codes` (HMAC'd 6-digit codes, 10 min, 5 attempts, single use, global like `sessions`), `/forgot` with a uniform reply, reset ends every session and clears the login lock and temporary flag; owner phone verification (`tenants.verified_at` via `mark_tenant_verified()`) with a banner for self-signed-up companies | 008 |
 | PM | Preventive maintenance schedules (monthly / quarterly / semi-annual / annual) for a contract, building or elevator, and technician execution: checklist, notes + photos on failures, customer sign-off, draft quote, PDF report and share link. `lib/pm.ts`, `lib/pm-quote.ts`, `/pm`, `/pm/visits/[id]`, `docs/preventive-maintenance.md` | 009 |
+| RN | Contract renewals and receivables aging: renewals queue on `/contracts` (90/60/30 days, ended), one reminder per stage, one-click renewal draft with optional copy of PM schedules; aging buckets, follow-up notes, CSV and customer statement PDF. `lib/renewals.ts`, `lib/pm-renewal.ts`, `lib/aging.ts`, `/finance/aging`, `docs/renewals-and-aging.md` | 010 |
 
-Test suites (17): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff, recovery, pm.
+Test suites (18): schema-drift, balances, secrets, client-ip, login-throttle, visits, executions, contract-elevators, tickets, company, brand, storage, tenancy, lifecycle, staff, recovery, pm, renewals-aging.
 
 ---
 

@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import nextEnv from "@next/env";
 import pg from "pg";
 nextEnv.loadEnvConfig(process.cwd());
@@ -6,6 +9,12 @@ const pool = new pg.Pool({
   max: 1,
   connectionTimeoutMillis: 10000,
 });
+// تذكيرات تجديد العقود (lib/renewals.ts عبر سكربتها، في عملية مستقلة): تعذّرها لا يُلغي الزيارات ولا يوقف العامل
+async function remind() {
+  const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./renewal-reminders.ts", import.meta.url))], { stdio: "inherit" });
+  const [code] = await once(child, "close");
+  if (code !== 0) throw new Error("Renewal reminders failed (visits were generated)");
+}
 // لكل مستأجر نشط في سياقه (app.tenant_id للمعاملة وحدها): الدالة ترى عقود المستأجر وحده تحت RLS
 async function run() {
   const tenants = (await pool.query("select id from active_tenant_ids() as id")).rows.map((r) => r.id);
@@ -26,12 +35,14 @@ async function run() {
   console.log(`${new Date().toISOString()} Monthly visits generated: ${added.generate_monthly_visits}, PM visits: ${added.generate_pm_visits} (${tenants.length} tenants)`);
 }
 if (process.argv.includes("--watch")) {
-  const tick = () =>
-    run().catch(() =>
+  const tick = async () => {
+    await run().catch(() =>
       console.error(
         "Monthly visit generation failed. Check database connectivity and migrations.",
       ),
     );
+    await remind().catch((e) => console.error(e.message));
+  };
   await tick();
   const timer = setInterval(tick, 60 * 60 * 1000);
   for (const signal of ["SIGINT", "SIGTERM"])
@@ -46,4 +57,5 @@ if (process.argv.includes("--watch")) {
   } finally {
     await pool.end();
   }
+  await remind().catch((e) => { console.error(e.message); process.exitCode = 1; });
 }
